@@ -446,8 +446,7 @@ void InstanceRegistry::setRowPinned (const juce::String& key, bool pin)
         const int i = findPin (p, utf8);
         if (pin && i < 0 && p.count < shared::kMaxPins)
         {
-            std::strncpy (p.keys[p.count], utf8, (size_t) shared::kPinKeySize - 1);
-            p.keys[p.count][shared::kPinKeySize - 1] = 0;
+            std::memcpy (p.keys[p.count], utf8, std::strlen (utf8) + 1);   // fits: checked above
             ++p.count;
             changedPins = true;
         }

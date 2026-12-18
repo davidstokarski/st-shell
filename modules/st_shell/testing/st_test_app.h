@@ -5,6 +5,15 @@
 //   return st::runTestApp (argc, argv);
 #include <juce_events/juce_events.h>
 
+#if JUCE_MAC
+ #include <CoreFoundation/CoreFoundation.h>
+#elif JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX 1
+ #endif
+ #include <windows.h>
+#endif
+
 namespace st
 {
 inline int runTestApp (int argc, char** argv)
@@ -15,6 +24,25 @@ inline int runTestApp (int argc, char** argv)
     return juce::JUCEApplicationBase::main();
    #else
     return juce::JUCEApplicationBase::main (argc, (const char**) argv);
+   #endif
+}
+
+/** Lets timers and async updates run for a while in a test without a message loop of its own (works with
+    JUCE_MODAL_LOOPS_PERMITTED=0, unlike MessageManager::runDispatchLoopUntil). Message thread only. */
+inline void pumpMessages (double seconds)
+{
+   #if JUCE_MAC
+    CFRunLoopRunInMode (kCFRunLoopDefaultMode, seconds, false);
+   #elif JUCE_WINDOWS
+    const auto end = juce::Time::getMillisecondCounterHiRes() + seconds * 1000.0;
+    while (juce::Time::getMillisecondCounterHiRes() < end)
+    {
+        MSG msg;
+        while (PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage (&msg); DispatchMessageW (&msg); }
+        juce::Thread::sleep (1);
+    }
+   #else
+    juce::Thread::sleep ((int) (seconds * 1000.0));
    #endif
 }
 } // namespace st

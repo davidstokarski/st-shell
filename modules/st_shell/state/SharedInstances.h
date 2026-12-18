@@ -31,7 +31,7 @@ constexpr int kMaxInstances = 256, kMaxListeners = 32;
 /** The lock inside the shared structures: recursive, and usable by every binary of the process. Part of the frozen
     layout: a pthread mutex on macOS / Linux, room for a CRITICAL_SECTION on Windows (windows.h stays out of here). */
 #if defined (_WIN32)
-struct alignas (8) SharedMutex { unsigned char storage[64]; };
+struct SharedMutex { uint64_t storage[8]; };
 #else
 using SharedMutex = pthread_mutex_t;
 #endif

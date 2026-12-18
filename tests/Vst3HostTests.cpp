@@ -96,6 +96,47 @@ juce::Image grabWindow (juce::Component& window)
    #endif
 }
 
+#if JUCE_WINDOWS
+juce::Image grabScreen()
+{
+    juce::Component all;
+    all.setBounds (juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->totalArea);
+    all.addToDesktop (juce::ComponentPeer::windowIsTemporary);   // never shown: only its rectangle is used
+    return grabWindow (all);
+}
+
+int visibleWindows()
+{
+    int n = 0;
+    EnumThreadWindows (GetCurrentThreadId(), [] (HWND h, LPARAM p) -> BOOL
+    {
+        if (IsWindowVisible (h)) ++*reinterpret_cast<int*> (p);
+        return TRUE;
+    }, reinterpret_cast<LPARAM> (&n));
+    return n;
+}
+
+void clickAt (juce::Point<int> physical)
+{
+    SetCursorPos (physical.x, physical.y);
+    pump (150);
+    mouse_event (MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+    pump (60);
+    mouse_event (MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    pump (900);
+}
+#endif
+
+void save (const juce::Image& img, const juce::File& dir, const juce::String& name)
+{
+    if (dir == juce::File()) return;
+    dir.createDirectory();
+    auto f = dir.getChildFile (name.replaceCharacter (' ', '-') + ".png");
+    f.deleteFile();
+    juce::FileOutputStream out (f);
+    juce::PNGImageFormat().writeImageToStream (img, out);
+}
+
 /** Distinct colours in a picture (a blank or black window has one or two). */
 int countColours (const juce::Image& img)
 {
@@ -220,15 +261,27 @@ void testOne (juce::AudioPluginFormat& format, Plugin& pl, const juce::File& sna
             {
                 const int colours = countColours (img);
                 check (colours > 50, "the window shows the editor (" + juce::String (colours) + " colours)");
-                if (snapshots != juce::File())
-                {
-                    snapshots.createDirectory();
-                    auto f = snapshots.getChildFile (pl.desc.name.replaceCharacter (' ', '-') + "-window.png");
-                    f.deleteFile();
-                    juce::FileOutputStream out (f);
-                    juce::PNGImageFormat().writeImageToStream (img, out);
-                }
+                save (img, snapshots, pl.desc.name + "-window");
             }
+           #if JUCE_WINDOWS
+            // The gear menu, with a real click: it's a window of its own, opened and closed by the system's mouse events.
+            {
+                auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+                window.setTopLeftPosition (display->userArea.getRight() - window.getWidth(), 40);
+                pump (200);
+                RECT rc {};
+                GetWindowRect ((HWND) window.getWindowHandle(), &rc);
+                POINT origin { 0, 0 };
+                ClientToScreen ((HWND) window.getWindowHandle(), &origin);
+                const int before = visibleWindows();
+                clickAt ({ (int) rc.right - 34, (int) origin.y + 22 });
+                const int during = visibleWindows();
+                save (grabScreen(), snapshots, pl.desc.name + "-menu");
+                check (during > before, "the settings menu opens");
+                clickAt ({ (int) rc.right - 130, (int) origin.y + 22 });   // an empty part of the header
+                check (visibleWindows() == before, "clicking away closes it");
+            }
+           #endif
             if (ed->isResizable())
             {
                 const int w = ed->getWidth();

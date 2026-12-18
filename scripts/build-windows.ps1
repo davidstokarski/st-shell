@@ -38,6 +38,7 @@ if (-not $env:VCINSTALLDIR) {
 
 # Runs a program with a time limit, output to a log that is shown folded. Returns $true for exit code 0.
 function Run ([string] $name, [string] $exe, [string[]] $arguments, [int] $minutes = 15) {
+    if (-not $exe) { Note $false "$name (the program was not built)"; return $false }
     $log = Join-Path $results "$name.log"
     $quoted = $arguments | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }
     $start = @{ FilePath = $exe; PassThru = $true; NoNewWindow = $true; RedirectStandardOutput = $log; RedirectStandardError = "$log.err" }
@@ -58,8 +59,8 @@ function Run ([string] $name, [string] $exe, [string[]] $arguments, [int] $minut
     return $ok
 }
 
-function Artefact ([string] $build, [string] $target, [string] $name = $target) {
-    Get-ChildItem -Path $build -Recurse -Filter "$name.exe" | Where-Object { $_.FullName -match [regex]::Escape("${target}_artefacts") } |
+function Artefact ([string] $build, [string] $target) {
+    Get-ChildItem -Path $build -Recurse -Filter "$target.exe" | Where-Object { $_.FullName -match [regex]::Escape("${target}_artefacts") } |
         Select-Object -First 1 -ExpandProperty FullName
 }
 
@@ -72,9 +73,9 @@ if ($Plugin -eq "") {
     if ($LASTEXITCODE -ne 0) { throw "CMake failed" }
     cmake --build $build -- -k 0
     if ($LASTEXITCODE -ne 0) { throw "The build failed" }
-    $null = Run "ST DSP Tests" (Artefact $build "st_dsp_tests" "ST DSP Tests") @()
-    $null = Run "ST Mod Tests" (Artefact $build "StModTests" "ST Mod Tests") @()
-    $null = Run "ST Reverb Tests" (Artefact $build "StReverbTests" "ST Reverb Tests") @()
+    $null = Run "ST DSP Tests" (Artefact $build "st_dsp_tests") @()
+    $null = Run "ST Mod Tests" (Artefact $build "StModTests") @()
+    $null = Run "ST Reverb Tests" (Artefact $build "StReverbTests") @()
 }
 else {
     $root = (Resolve-Path $Plugin).Path
@@ -129,6 +130,12 @@ else {
         }
         $null = Run "pluginval" $pluginval @("--strictness-level", "8", "--validate-in-process", "--timeout-ms", "300000", "--validate", $vst3)
     }
+
+    # For a second machine (see ST Sat's "arm" job): the tools, without the build
+    $tools = Join-Path $dist "test-tools"
+    New-Item -ItemType Directory -Force $tools | Out-Null
+    Copy-Item (Artefact $build "StVst3HostTests") $tools
+    if (-not $SkipPluginval) { Copy-Item (Join-Path $build "pluginval\pluginval.exe") $tools }
 
     # ---- The standalone app starts and stays up
     $p = Start-Process $app -PassThru

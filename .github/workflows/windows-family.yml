@@ -1,0 +1,42 @@
+# The public ST plug-ins together in one Windows process (shared registry, multiview modules, clean unload). Builds
+# nothing: it takes each plug-in's newest passing build, so run it again after the plug-ins have been rebuilt.
+name: Windows family
+on:
+  push:
+    paths: [".github/workflows/windows-family.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  together:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Newest passing builds
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          newest() { gh run list -R "$OWNER/$1" -w Windows -b "$2" -s success -L 1 --json databaseId --jq '.[0].databaseId // empty'; }
+          for p in st-sat st-eq st-comp st-dc st-master st-sample st-split; do
+            id="$(newest $p "$BRANCH")"; [ -n "$id" ] || id="$(newest $p main)"
+            [ -n "$id" ] || { echo "::error::$p has no passing Windows build"; exit 1; }
+            echo "$p: run $id"
+            gh run download "$id" -R "$OWNER/$p" -n windows-vst3 -D "zips/$p"
+            [ $p != st-sat ] || gh run download "$id" -R "$OWNER/$p" -n test-tools -D tools
+            7z x -y -oplugins "zips/$p/*.zip" > /dev/null
+          done
+          ls plugins
+      - name: Host them together
+        shell: pwsh
+        run: |
+          $vst3s = Get-ChildItem plugins -Recurse -Directory -Filter *.vst3 | ForEach-Object FullName
+          & tools/StVst3HostTests.exe --snapshots pictures @vst3s
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures
+          path: pictures
