@@ -1,0 +1,11 @@
+@PRODUCT@ @VERSION@ for Windows (64-bit)
+
+1. Double-click Install.cmd, or copy "@PRODUCT@.vst3" to
+       C:\Program Files\Common Files\VST3\
+2. Rescan plug-ins in your DAW (or restart it).
+
+"@PRODUCT@.exe" is the same plug-in as a program of its own, for a quick try without a DAW.
+Choose your audio device under Options.
+
+These builds are not code-signed yet. If Windows shows "Windows protected your PC", choose More info, then Run anyway.
+Your presets are in  %APPDATA%\Stokarski Studios\@PRODUCT@

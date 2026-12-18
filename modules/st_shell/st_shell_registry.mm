@@ -14,7 +14,7 @@
 namespace st::shared
 {
 
-static void initRecursiveMutex (pthread_mutex_t& m)
+void initSharedMutex (SharedMutex& m)
 {
     pthread_mutexattr_t attr;
     pthread_mutexattr_init (&attr);
@@ -22,6 +22,8 @@ static void initRecursiveMutex (pthread_mutex_t& m)
     pthread_mutex_init (&m, &attr);
     pthread_mutexattr_destroy (&attr);
 }
+void lockSharedMutex (SharedMutex& m)   { pthread_mutex_lock (&m); }
+void unlockSharedMutex (SharedMutex& m) { pthread_mutex_unlock (&m); }
 
 static void* createRegistry()
 {
@@ -29,7 +31,7 @@ static void* createRegistry()
     r->magic = kMagic;
     r->version = kVersion;
     r->size = (uint32_t) sizeof (Registry);
-    initRecursiveMutex (r->lock);
+    initSharedMutex (r->lock);
     r->nextUid = 1;
     return r;
 }
@@ -40,7 +42,7 @@ static void* createPins()
     p->magic = kPinsMagic;
     p->version = kPinsVersion;
     p->size = (uint32_t) sizeof (Pins);
-    initRecursiveMutex (p->lock);
+    initSharedMutex (p->lock);
     return p;
 }
 

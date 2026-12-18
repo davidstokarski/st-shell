@@ -567,7 +567,7 @@ void LookAndFeel::drawPopupMenuBackground (juce::Graphics& g, int width, int hei
 void LookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator,
                                      bool isActive, bool isHighlighted, bool isTicked, bool hasSubMenu,
                                      const juce::String& text, const juce::String& shortcutKeyText,
-                                     const juce::Drawable*, const juce::Colour* textColour)
+                                     const juce::Drawable* icon, const juce::Colour* textColour)
 {
     const auto& t = Theme::get();
 
@@ -600,6 +600,20 @@ void LookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<in
     if (! isActive) col = t.textFaint;
     else if (isTicked) col = t.text;
     else if (! isHighlighted) col = col.withMultipliedAlpha (0.88f);
+
+    if (icon != nullptr)
+    {
+        // Menu icons are one-colour templates (NSMenu tints them too): draw the shape in the text colour.
+        constexpr int pts = 16, scale = 2;
+        juce::Image shape (juce::Image::ARGB, pts * scale, pts * scale, true);
+        {
+            juce::Graphics sg (shape);
+            icon->drawWithin (sg, shape.getBounds().toFloat(), juce::RectanglePlacement::centred, 1.0f);
+        }
+        g.setColour (col);
+        g.drawImage (shape, content.removeFromLeft (22.0f).withSizeKeepingCentre ((float) pts, (float) pts).translated (-1.0f, 0.0f),
+                     juce::RectanglePlacement::centred, true);
+    }
 
     g.setColour (col);
     g.setFont (fonts::medium (13.0f));
@@ -642,7 +656,7 @@ void LookAndFeel::getIdealPopupMenuItemSize (const juce::String& text, bool isSe
     }
 
     idealHeight = standardMenuItemHeight > 0 ? standardMenuItemHeight : 26;
-    idealWidth = (int) fonts::stringWidth (getPopupMenuFont(), text) + 60;
+    idealWidth = (int) fonts::stringWidth (getPopupMenuFont(), text) + 72;
 }
 
 //==============================================================================

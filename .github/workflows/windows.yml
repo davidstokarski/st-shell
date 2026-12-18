@@ -1,0 +1,24 @@
+# Builds the shell and runs its unit tests on Windows. Each plug-in's own workflow builds and tests that plug-in.
+name: Windows
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and test
+        shell: pwsh
+        run: ./scripts/build-windows.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-results
+          path: dist/test-results

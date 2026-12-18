@@ -18,6 +18,14 @@
 #include <cstdio>
 #include <iostream>
 
+#if JUCE_WINDOWS
+ #define ST_POPEN(cmd) _popen (cmd, "wb")
+ #define ST_PCLOSE _pclose
+#else
+ #define ST_POPEN(cmd) popen (cmd, "w")
+ #define ST_PCLOSE pclose
+#endif
+
 namespace st::video
 {
 inline constexpr double sampleRate = 48000.0;
@@ -540,14 +548,14 @@ struct Recorder : juce::Timer
         out.deleteFile();
         const auto cmd = "ffmpeg -y -loglevel error -f rawvideo -pix_fmt bgra -s " + juce::String (w) + "x" + juce::String (h) + " -r " + juce::String (fps)
                        + " -i - -an -c:v libx264 -preset slow -crf 22 -pix_fmt yuv420p -movflags +faststart \"" + out.getFullPathName() + "\"";
-        pipe = popen (cmd.toRawUTF8(), "w");
+        pipe = ST_POPEN (cmd.toRawUTF8());
         wallStart = juce::Time::getMillisecondCounterHiRes();
         std::cout << "rendering " << sc.name << "\n";
     }
 
     void finish()
     {
-        if (pipe != nullptr) pclose (pipe);
+        if (pipe != nullptr) ST_PCLOSE (pipe);
         pipe = nullptr;
         const double wall = (juce::Time::getMillisecondCounterHiRes() - wallStart) / 1000.0;
         std::cout << "  " << out.getFileName() << ": " << frame << " frames, " << juce::String (wall, 1) << " s wall for "

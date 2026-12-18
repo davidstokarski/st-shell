@@ -12,8 +12,8 @@ namespace
     struct SharedLock
     {
         shared::Registry& r;
-        explicit SharedLock (shared::Registry& reg) : r (reg) { pthread_mutex_lock (&r.lock); }
-        ~SharedLock() { pthread_mutex_unlock (&r.lock); }
+        explicit SharedLock (shared::Registry& reg) : r (reg) { shared::lockSharedMutex (r.lock); }
+        ~SharedLock() { shared::unlockSharedMutex (r.lock); }
     };
 
     void notifyShared (int event, uint64_t uid)
@@ -33,8 +33,8 @@ namespace
     struct PinsLock
     {
         shared::Pins& p;
-        explicit PinsLock (shared::Pins& pins) : p (pins) { pthread_mutex_lock (&p.lock); }
-        ~PinsLock() { pthread_mutex_unlock (&p.lock); }
+        explicit PinsLock (shared::Pins& pins) : p (pins) { shared::lockSharedMutex (p.lock); }
+        ~PinsLock() { shared::unlockSharedMutex (p.lock); }
     };
 
     int findPin (const shared::Pins& p, const char* key)

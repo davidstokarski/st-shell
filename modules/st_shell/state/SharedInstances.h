@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
-#include <pthread.h>
+#if ! defined (_WIN32)
+ #include <pthread.h>
+#endif
 
 /*  Process-wide registry shared by every ST plug-in binary (ST EQ, ST Sat...).
 
@@ -25,6 +27,17 @@ namespace st::shared
 constexpr uint32_t kMagic = 0x53545231;   // 'STR1'
 constexpr uint32_t kVersion = 1;
 constexpr int kMaxInstances = 256, kMaxListeners = 32;
+
+/** The lock inside the shared structures: recursive, and usable by every binary of the process. Part of the frozen
+    layout: a pthread mutex on macOS / Linux, room for a CRITICAL_SECTION on Windows (windows.h stays out of here). */
+#if defined (_WIN32)
+struct alignas (8) SharedMutex { unsigned char storage[64]; };
+#else
+using SharedMutex = pthread_mutex_t;
+#endif
+void initSharedMutex (SharedMutex&);
+void lockSharedMutex (SharedMutex&);
+void unlockSharedMutex (SharedMutex&);
 
 /** Mouse events forwarded to a remote view. */
 enum MouseType : int { mouseMove = 0, mouseDown, mouseDrag, mouseUp, mouseExit, mouseDoubleClick, mouseWheel };
@@ -63,7 +76,7 @@ using ListenerFn = void (*) (void* userData, int event, uint64_t uid);
 struct Registry
 {
     uint32_t magic, version, size;
-    pthread_mutex_t lock;
+    SharedMutex lock;
     int count;
     Instance instances[kMaxInstances];
     int numListeners;
@@ -89,7 +102,7 @@ constexpr int kEventPinsChanged = 4;
 struct Pins
 {
     uint32_t magic, version, size;
-    pthread_mutex_t lock;
+    SharedMutex lock;
     int count;
     char keys[kMaxPins][kPinKeySize];
 };

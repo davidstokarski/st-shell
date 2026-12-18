@@ -9,6 +9,12 @@ project(STShell VERSION 0.1.0 LANGUAGES C CXX)
 
 set(ST_SHELL_ROOT "${CMAKE_CURRENT_LIST_DIR}" CACHE INTERNAL "")
 
+# Windows: link the C++ runtime into each plug-in, so users don't have to install the Visual C++ redistributable.
+# A cache variable, because the plug-in's own targets are created in the parent scope. Override on the command line.
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "MSVC runtime (static)")
+endif()
+
 # ---------------------------------------------------------------------------
 # JUCE
 # ---------------------------------------------------------------------------
@@ -38,6 +44,10 @@ endif()
 # Shell module + shared binary resources (fonts)
 # ---------------------------------------------------------------------------
 juce_add_module("${CMAKE_CURRENT_LIST_DIR}/modules/st_shell" ALIAS_NAMESPACE st)
+
+if(MSVC)
+    target_compile_options(st_shell INTERFACE /utf-8)   # sources are UTF-8 without a BOM
+endif()
 
 if(NOT TARGET st_shell_resources)
     juce_add_binary_data(st_shell_resources
