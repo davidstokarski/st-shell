@@ -17,6 +17,7 @@
 7. **Tests**: add `tests/` like ST Sat — an offline DSP test app and a whole-plugin test app with stress tests
    (all settings, odd block sizes, state round trip, CPU) and `--snapshot <dir>` rendering every important UI state.
 8. **Verify** (QUALITY.md): tests pass, `auval -v aufx <code> StAu` passes, snapshots inspected.
-9. **README** with screenshot (`docs/screenshot.png`) and the download link (RELEASING.md), and a short `CLAUDE.md`
+9. **Windows**: copy `st-sat/.github/workflows/windows.yml`, change the folder and test names (WINDOWS.md).
+10. **README** with screenshot (`docs/screenshot.png`) and the download link (RELEASING.md), and a short `CLAUDE.md`
    pointing back to these docs.
-10. If you built something reusable, move it into the shell and document it in COMPONENTS.md.
+11. If you built something reusable, move it into the shell and document it in COMPONENTS.md.

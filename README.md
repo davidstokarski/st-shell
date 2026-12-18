@@ -1,6 +1,6 @@
 # ST Shell
 
-Shared foundation for the ST family of audio plugins (JUCE 9, C++20, VST3 + AU on macOS): DSP building blocks,
+Shared foundation for the ST family of audio plugins (JUCE 9, C++20, VST3 + AU on macOS, VST3 on Windows): DSP building blocks,
 modulation, presets/state, and the design language that makes every ST plugin look and feel the same.
 
 Reference plugin: [ST Sat](https://github.com/davidstokarski/st-sat). Also built on it: [ST EQ](https://github.com/davidstokarski/st-eq), [ST DC](https://github.com/davidstokarski/st-dc) (drum compressor), [ST Comp](https://github.com/davidstokarski/st-comp) (compressor), [ST Split](https://github.com/davidstokarski/st-split), [ST Sample](https://github.com/davidstokarski/st-sample) (drum sampler, the first instrument), [ST Master](https://github.com/davidstokarski/st-master) (mastering clipper / limiter). **Agents: start with [CLAUDE.md](CLAUDE.md).**
@@ -15,6 +15,7 @@ Reference plugin: [ST Sat](https://github.com/davidstokarski/st-sat). Also built
 - [docs/QUALITY.md](docs/QUALITY.md) — verification bar (tests, snapshots, auval, UI performance)
 - [docs/EXAMPLES.md](docs/EXAMPLES.md) — where each pattern lives in ST Sat
 - [docs/RELEASING.md](docs/RELEASING.md) — universal builds and GitHub release downloads
+- [docs/WINDOWS.md](docs/WINDOWS.md) — Windows builds, tests and how to try them from a Mac
 - [CONTRIBUTING.md](CONTRIBUTING.md) — how to contribute to the shell and the plugins
 
 ## What's inside (`modules/st_shell`, namespace `st`)

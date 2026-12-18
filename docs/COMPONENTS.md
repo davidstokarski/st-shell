@@ -13,7 +13,7 @@ Everything here is in namespace `st` unless noted. Paths are relative to `module
 | `Animated` | `setTarget`, `tick (dt, speed)` → true while moving. Use for every visual transition. |
 | `FrameClock (component, onFrame)` | vblank-driven callback at the display's refresh rate (≤60 fps when the shared "Cap Frame Rate" setting, `userSettings::isFrameRateCapped`, is on), timer fallback offscreen; `getDisplayRate()`. One per editor is usually enough. |
 | `UndoHistoryList` | The header's undo history: rest the pointer on Undo / Redo (or `HeaderBar::showUndoHistory()`) for the recent edits, newest first, undone ones dimmed; click a row to jump there. Rows are transaction names: `ParameterControl` names every edit "Parameter  value"; name your own with `beginNewTransaction (name)` / `setCurrentTransactionName`. |
-| `showMenu (menu, target, onResult, atMouse)` | Native dark NSMenu (JUCE fallback elsewhere). Item `action`s fire; result = item ID. |
+| `showMenu (menu, target, onResult, atMouse)` | Native dark NSMenu on macOS, JUCE's menu in the ST look elsewhere. Item `action`s fire; result = item ID. |
 
 ## Parameter controls — `ui/Knob.h`, `ui/Controls.h` (all derive from `ParameterControl`: gestures, undo, host menu)
 
@@ -77,7 +77,8 @@ filter / EQ displays.
 ## Cross-instance and the multiview — `state/InstanceRegistry.h`, `state/SharedInstances.h`, `ui/MultiView.h`
 
 Every ST plug-in is its own binary (own JUCE, own shell), so cross-plug-in features go through one process-wide,
-plain-C registry (`st::shared::Registry`, found by name through the Objective-C runtime; layout frozen, versioned).
+plain-C registry (`st::shared::Registry`, found by name through the Objective-C runtime, on Windows through a named
+section; layout frozen, versioned).
 `InstanceRegistry::get()` is this binary's view of it: `getAllInstances()` lists every ST instance in the process
 (kind, number, host track name / colour, `local` ProcessorBase* for this binary's own), `getInstances()` only this
 binary's. ProcessorBase registers itself; call `unregisterInstance()` first thing in your processor's destructor.
@@ -98,7 +99,8 @@ sideways scrolling, `Options::glowFor` for a red module glow. **Pins are shared*
 the registry): pin a track in any plug-in's multiview and it's pinned in all of them. With `requiredKind`, a pinned
 track without that kind isn't shown (it stays pinned for the others) and "Unpin All" unpins only the rows shown.
 Pins live in memory, not in the session. Open it from `HeaderBar::setMultiViewCallback` (ST Sat)
-or your own button (ST EQ's bottom bar). Tested across binaries in ST EQ's tests (they load the ST Sat AU).
+or your own button (ST EQ's bottom bar). Tested across binaries in ST EQ's tests (they load the ST Sat AU) and in
+`tests/Vst3HostTests.cpp` (any set of built VST3s, also on Windows).
 
 ## Brand — `core/Brand.h`
 
@@ -106,6 +108,11 @@ or your own button (ST EQ's bottom bar). Tested across binaries in ST EQ's tests
 plug-ins keep files in (`~/Library/Audio/Presets/<company>/`, `~/Library/Application Support/<company>/`). Use it,
 never a literal. `adoptLegacyFolder (dir, legacy)` moves a folder from the old "ST Audio" location
 (`kLegacyCompanyName`) on first use; PresetManager and the shared settings already do (ST Split for its plug-in cache).
+
+## Platform — `core/Platform.h`
+
+`st::platform::kCmdKey` / `kAltKey` ("Cmd" / "Option", on Windows "Ctrl" / "Alt") and `kShowInFileBrowser` for tooltips
+and menu items. Never write a Mac key name in a string. More in [WINDOWS.md](WINDOWS.md).
 
 ## Adding a component
 

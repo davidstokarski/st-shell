@@ -11,6 +11,10 @@
 - No allocation/locks on the audio thread (review the diff with that question in mind).
 - Latency reported to the host equals the engine's latency for every mode.
 
+## Windows
+- The repo's "Windows" workflow is green for the branch, and its `test-results` pictures look right (WINDOWS.md).
+- Code that differs per platform (menus, files, processes, native windows) was exercised there, not only on macOS.
+
 ## Visual
 - Render snapshots: `StSatPluginTests --snapshot <dir>` writes PNGs at 2x for several presets, scales and popovers.
 - Website videos: `modules/st_shell/testing/st_video.h` (test tools only, never in a plug-in build) renders use-case

@@ -25,6 +25,12 @@ The README links to the stable asset name so the link never changes:
 
 Bump `project(<Name> VERSION x.y.z)` in the plugin's `CMakeLists.txt` before releasing a new version.
 
+## Windows
+
+GitHub builds and tests the Windows zip on every push ([WINDOWS.md](WINDOWS.md)). After the macOS release, add it to the
+same release: `st-shell/scripts/release-windows.sh st-<name>`. It only takes a build that passed for the release's own
+commit, and uploads `<Slug>-<version>-Windows.zip` and the stable `<Slug>-Windows.zip`.
+
 ## Notes
 
 - Builds are ad-hoc signed, not notarised: users may need
