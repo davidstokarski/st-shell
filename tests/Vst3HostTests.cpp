@@ -1,7 +1,7 @@
 // Loads the built ST VST3s the way a DAW does (the real bundles, all in one process) and checks what unit tests linked
 // against the plug-in code can't: the VST3 wrapper, real plug-in binaries side by side, and the editor in a real window.
 //
-//   StVst3HostTests [--snapshots <dir>] <plug-in.vst3> [<plug-in.vst3> ...]
+//   StVst3HostTests [--snapshots <dir>] [--allow-covered] <plug-in.vst3> [<plug-in.vst3> ...]
 //
 // Per plug-in: description, layouts, sample rates, odd block sizes, finite / bounded audio, latency, state round trip,
 // editor open / resize / close / reopen (and a picture of its window). Together: every instance is visible to the others
@@ -161,7 +161,7 @@ std::unique_ptr<juce::AudioPluginInstance> load (juce::AudioPluginFormat& format
     return p;
 }
 
-void testOne (juce::AudioPluginFormat& format, Plugin& pl, const juce::File& snapshots)
+void testOne (juce::AudioPluginFormat& format, Plugin& pl, const juce::File& snapshots, [[maybe_unused]] bool allowCovered)
 {
     std::cout << pl.file.getFileName() << std::endl;
     juce::OwnedArray<juce::PluginDescription> found;
@@ -273,13 +273,21 @@ void testOne (juce::AudioPluginFormat& format, Plugin& pl, const juce::File& sna
                 GetWindowRect ((HWND) window.getWindowHandle(), &rc);
                 POINT origin { 0, 0 };
                 ClientToScreen ((HWND) window.getWindowHandle(), &origin);
+                const POINT gear { rc.right - 34, origin.y + 22 };
+                const bool covered = GetAncestor (WindowFromPoint (gear), GA_ROOT) != (HWND) window.getWindowHandle();
                 const int before = visibleWindows();
-                clickAt ({ (int) rc.right - 34, (int) origin.y + 22 });
+                if (! (covered && allowCovered)) clickAt ({ (int) gear.x, (int) gear.y });
                 const int during = visibleWindows();
                 save (grabScreen(), snapshots, pl.desc.name + "-menu");
-                check (during > before, "the settings menu opens");
-                clickAt ({ (int) rc.right - 130, (int) origin.y + 22 });   // an empty part of the header
-                check (visibleWindows() == before, "clicking away closes it");
+                if (covered && allowCovered)
+                    std::cout << "  SKIPPED: the settings menu click (another program's window covers the plug-in)" << std::endl;
+                else
+                {
+                    check (! covered, "nothing covers the plug-in's window");
+                    check (during > before, "the settings menu opens");
+                    clickAt ({ (int) rc.right - 130, (int) origin.y + 22 });   // an empty part of the header
+                    check (visibleWindows() == before, "clicking away closes it");
+                }
             }
            #endif
             if (ed->isResizable())
@@ -369,7 +377,10 @@ int main (int argc, char** argv)
         snapshots = cwd.getChildFile (args[i + 1]);
         args.removeRange (i, 2);
     }
-    if (args.isEmpty()) { std::cout << "usage: StVst3HostTests [--snapshots <dir>] <plug-in.vst3> ...\n"; return 1; }
+    // GitHub's Windows 11 on Arm desktop sits behind Windows' first-run screen: real clicks can't reach a window there.
+    const bool allowCovered = args.contains ("--allow-covered");
+    args.removeString ("--allow-covered");
+    if (args.isEmpty()) { std::cout << "usage: StVst3HostTests [--snapshots <dir>] [--allow-covered] <plug-in.vst3> ...\n"; return 1; }
 
     juce::VST3PluginFormat format;
     std::vector<Plugin> plugins;
@@ -380,7 +391,7 @@ int main (int argc, char** argv)
         check (p.file.exists(), p.file.getFileName() + " exists");
         if (p.file.exists()) plugins.push_back (std::move (p));
     }
-    for (auto& p : plugins) testOne (format, p, snapshots);
+    for (auto& p : plugins) testOne (format, p, snapshots, allowCovered);
     testTogether (format, plugins);
     std::cout << (failures == 0 ? juce::String ("ALL PASSED") : juce::String (failures) + " FAILURES") << std::endl;
     return failures == 0 ? 0 : 1;
