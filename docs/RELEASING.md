@@ -31,6 +31,10 @@ GitHub builds and tests the Windows zip on every push ([WINDOWS.md](WINDOWS.md))
 same release: `st-shell/scripts/release-windows.sh st-<name>`. It only takes a build that passed for the release's own
 commit, and uploads `<Slug>-<version>-Windows.zip` and the stable `<Slug>-Windows.zip`.
 
+`--ref main` takes the newest commit of `main` instead (its version must still be the release's). `release-windows.sh
+--bundle` adds the public plug-ins in one Windows zip to st-shell's latest bundle release; run it after the plug-ins'
+own. The website offers both systems for every plug-in, so a release isn't finished until it has both zips.
+
 ## Notes
 
 - Builds are ad-hoc signed, not notarised: users may need
