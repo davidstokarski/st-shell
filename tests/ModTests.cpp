@@ -10,19 +10,28 @@
 #include <string>
 
 //==============================================================================
-// Allocation tracking (best effort: counts operator new while armed on any thread).
-static std::atomic<bool> gTrackAllocs { false };
+// Allocation tracking (best effort: counts operator new while armed, on the thread that armed it: JUCE's timer and message
+// threads allocate now and then, and that is not the audio path).
+static thread_local bool gTrackAllocs = false;
+static std::atomic<bool> gTrackOthers { false };   // for information: allocations on other threads meanwhile
+static std::atomic<int> gOtherAllocs { 0 };
 static std::atomic<int> gAllocCount { 0 };
+
+static void noteAlloc()
+{
+    if (gTrackAllocs) gAllocCount.fetch_add (1);
+    else if (gTrackOthers.load (std::memory_order_relaxed)) gOtherAllocs.fetch_add (1);
+}
 
 void* operator new (std::size_t n)
 {
-    if (gTrackAllocs.load (std::memory_order_relaxed)) gAllocCount.fetch_add (1);
+    noteAlloc();
     if (void* p = std::malloc (n == 0 ? 1 : n)) return p;
     throw std::bad_alloc();
 }
 void* operator new[] (std::size_t n)
 {
-    if (gTrackAllocs.load (std::memory_order_relaxed)) gAllocCount.fetch_add (1);
+    noteAlloc();
     if (void* p = std::malloc (n == 0 ? 1 : n)) return p;
     throw std::bad_alloc();
 }
@@ -421,6 +430,8 @@ void testNoAllocation()
     check (gAllocCount.load() > 0, "allocation tracker is armed");
 
     gAllocCount = 0;
+    gOtherAllocs = 0;
+    gTrackOthers = true;
     gTrackAllocs = true;
     for (int block = 0; block < 2000; ++block)
     {
@@ -434,6 +445,8 @@ void testNoAllocation()
         }
     }
     gTrackAllocs = false;
+    gTrackOthers = false;
+    std::printf ("  (other threads meanwhile: %d)\n", gOtherAllocs.load());
     check (gAllocCount.load() == 0, fmt ("allocations during 16000 advance() calls: %d", gAllocCount.load()));
     check (std::isfinite (sink), "outputs finite");
 }
