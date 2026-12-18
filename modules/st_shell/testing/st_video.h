@@ -17,6 +17,7 @@
 #include <st_shell/st_shell.h>
 #include <cstdio>
 #include <iostream>
+#include "st_test_app.h"
 
 #if JUCE_WINDOWS
  #define ST_POPEN(cmd) _popen (cmd, "wb")
@@ -648,6 +649,6 @@ inline int run (int argc, char** argv, const juce::String& prefix, std::function
     c.makeProcessor = std::move (makeProcessor);
     c.scenes = std::move (scenes);
     juce::JUCEApplicationBase::createInstance = &createApp;
-    return juce::JUCEApplicationBase::main (argc, (const char**) argv);
+    return st::runTestApp (argc, argv);
 }
 } // namespace st::video
