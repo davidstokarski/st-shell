@@ -2,6 +2,36 @@ namespace st
 {
 
 //==============================================================================
+void ValueEntry::open (juce::Component& owner, juce::Rectangle<int> area, const juce::String& text, std::function<void (const juce::String&)> apply)
+{
+    editor = std::make_unique<juce::TextEditor>();
+    auto& ed = *editor;
+    owner.addAndMakeVisible (ed);
+    ed.setBounds (area);
+    ed.setJustification (juce::Justification::centred);
+    ed.setFont (fonts::semibold (juce::jmin (12.0f, (float) area.getHeight() * 0.66f)));
+    ed.setText (text, false);
+    ed.selectAll();
+    ed.setSelectAllWhenFocused (true);
+
+    auto finish = [this, field = &ed, done = std::make_shared<bool> (false), apply, safe = juce::Component::SafePointer<juce::Component> (&owner)] (bool use)
+    {
+        if (*done) return;
+        *done = true;
+        if (use) apply (field->getText());
+        juce::MessageManager::callAsync ([this, field, safe]
+        {
+            // the field is a member of its owner: gone with it, or replaced by a newer one
+            if (safe != nullptr && editor.get() == field) { editor.reset(); safe->repaint(); }
+        });
+    };
+    ed.onReturnKey = [finish] { finish (true); };
+    ed.onEscapeKey = [finish] { finish (false); };
+    ed.onFocusLost = [finish] { finish (true); };
+    ed.grabKeyboardFocus();
+}
+
+//==============================================================================
 ParameterControl::ParameterControl (juce::RangedAudioParameter& p, juce::UndoManager* um)
     : param (p), undo (um),
       attachment (p, [this] (float plain)
@@ -59,6 +89,12 @@ void ParameterControl::nameUndoStep (juce::RangedAudioParameter& p)
 void ParameterControl::resetToDefault()
 {
     setNormalisedAsGesture (param.getDefaultValue());
+}
+
+void ParameterControl::openValueEntry (juce::Rectangle<int> area)
+{
+    valueEntry.open (*this, area, param.getText (normValue, 32), [this] (const juce::String& text) { setNormalisedAsGesture (param.getValueForText (text)); });
+    repaint();
 }
 
 void ParameterControl::showContextMenu (std::function<void (juce::PopupMenu&)> addOwnItems)
@@ -1145,6 +1181,13 @@ void Knob::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
+    if (zone == Zone::rim && hasRimControl() && (e.mods.isAltDown() || e.mods.isCommandDown()))
+    {
+        if (e.mods.isAltDown() || doubleClickEntersValue()) resetRim();
+        else openTextEntry (true);
+        return;
+    }
+
     if (e.mods.isAltDown())
     {
         resetToDefault();
@@ -1250,8 +1293,11 @@ void Knob::mouseDoubleClick (const juce::MouseEvent& e)
         }
     }
 
-    if (zoneAt (e.position) == Zone::rim && rimAttachment != nullptr)
-        rimAttachment->setValueAsCompleteGesture (rimParam->convertFrom0to1 (rimParam->getDefaultValue()));
+    if (zoneAt (e.position) == Zone::rim && hasRimControl())
+    {
+        if (doubleClickEntersValue()) openTextEntry (true);
+        else resetRim();
+    }
     else if (doubleClickEntersValue())
         showTextEntry();
     else

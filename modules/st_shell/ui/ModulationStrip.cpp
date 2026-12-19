@@ -265,6 +265,11 @@ public:
             showMenu();
             return;
         }
+        if (isMacro() && attachment != nullptr && pressPart == Part::tile && (e.mods.isCommandDown() || e.mods.isAltDown()))
+        {
+            pressPart = Part::none;
+            setMacro (macroParam->getDefaultValue());
+        }
         repaint();
     }
 
@@ -324,12 +329,16 @@ public:
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
-        if (isMacro() && attachment != nullptr && partAt (e.position) == Part::tile)
-        {
-            attachment->beginGesture();
-            attachment->setValueAsPartOfGesture (macroParam->convertFrom0to1 (macroParam->getDefaultValue()));
-            attachment->endGesture();
-        }
+        if (! isMacro() || attachment == nullptr || partAt (e.position) != Part::tile || e.mods.isAnyModifierKeyDown()) return;
+        strip.closePopover();   // the first click opened it
+        const auto tile = getTileArea().toNearestInt();
+        entry.open (*this, tile.withSizeKeepingCentre (juce::jmin (getWidth(), 48), 18), macroParam->getText (macroValue, 32),
+                    [this] (const juce::String& text) { setMacro (macroParam->getValueForText (text)); });
+    }
+
+    void setMacro (float normalised)
+    {
+        attachment->setValueAsCompleteGesture (macroParam->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, normalised)));
     }
 
     void showMenu()
@@ -364,6 +373,7 @@ private:
     // macro
     juce::RangedAudioParameter* macroParam = nullptr;
     std::unique_ptr<juce::ParameterAttachment> attachment;
+    ValueEntry entry;
     float macroValue = 0.0f;
 
     bool usesTrace() const

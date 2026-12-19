@@ -5,6 +5,18 @@ namespace st
 
 // st::ModulationDisplay (what a knob shows for modulation) lives in mod/ModTypes.h.
 
+/** A small text field opened over a control to type its value. Return or a click elsewhere applies, Escape cancels.
+    Keep it as a member of the control it belongs to. */
+class ValueEntry
+{
+public:
+    void open (juce::Component& owner, juce::Rectangle<int> area, const juce::String& text, std::function<void (const juce::String&)> apply);
+    bool isOpen() const noexcept { return editor != nullptr; }
+
+private:
+    std::unique_ptr<juce::TextEditor> editor;
+};
+
 /** Base for controls bound directly to a host parameter (gestures, undo, host context menu). */
 class ParameterControl : public juce::Component, public juce::SettableTooltipClient
 {
@@ -29,6 +41,9 @@ protected:
     void endEdit();
     void setNormalisedAsGesture (float);
     void resetToDefault();
+    /** Types the value in a field over `area`. */
+    void openValueEntry (juce::Rectangle<int> area);
+    ValueEntry valueEntry;
     void showContextMenu (std::function<void (juce::PopupMenu&)> addOwnItems);
     /** The same menu for another parameter of the control (the ring of a knob). */
     void showContextMenuFor (juce::RangedAudioParameter&, std::function<void (juce::PopupMenu&)> addOwnItems,
@@ -46,8 +61,8 @@ private:
 //==============================================================================
 /** The ST rotary control.
 
-    Drag vertically (shift = fine), double-click or alt-click resets, cmd/ctrl-click
-    types a value, mouse wheel nudges, right-click gives the host + ST menu.
+    Drag vertically (shift = fine), double-click types a value, cmd-click (ctrl on Windows)
+    or alt-click resets, mouse wheel nudges, right-click gives the host + ST menu.
 
     Modulation: drop target for modulation sources dragged from st::ModulationPanel
     (wired by st::ModulationBinder through onModulationDropped).
@@ -74,10 +89,10 @@ public:
 
     Knob (juce::RangedAudioParameter&, juce::UndoManager* = nullptr, const juce::String& label = {});
 
-    /** Gestures for every knob in this plugin binary. false (default): double-click resets, Cmd-click types a
-        value. true: double-click types a value, Cmd-click resets. Alt-click always resets. */
+    /** Gestures of every knob, fader and number box in this plugin binary. true (the family's way): double-click types
+        a value, Cmd-click (Ctrl on Windows) resets. false swaps the two. Alt-click always resets. */
     static void setDoubleClickEntersValue (bool b) noexcept { doubleClickEntersValue() = b; }
-    static bool& doubleClickEntersValue() noexcept { static bool b = false; return b; }
+    static bool& doubleClickEntersValue() noexcept { static bool b = true; return b; }
     ~Knob() override;
 
     void setLabel (const juce::String& l) { label = l; repaint(); }
@@ -165,6 +180,8 @@ public:
     juce::Rectangle<float> getDialBounds() const;
 
     void showTextEntry();
+    /** The same for the ring (second parameter), if there is one. */
+    void showRimTextEntry() { if (hasRimControl()) openTextEntry (true); }
 
     /** True while the value is shown in place of the caption (hovered or dragged). */
     bool isShowingValue() const noexcept { return hovering || dragging; }

@@ -93,7 +93,7 @@ private:
 };
 
 //==============================================================================
-/** Draggable numeric readout (compact parameter editor). */
+/** Draggable numeric readout (compact parameter editor). The knobs' gestures: double-click types, Cmd-click resets. */
 class NumberBox : public ParameterControl
 {
 public:
@@ -117,6 +117,7 @@ private:
     bool flat = false;
     float lastY = 0.0f;
     bool dragging = false;
+    void showTextEntry();
 };
 
 //==============================================================================
@@ -156,7 +157,7 @@ private:
 };
 
 //==============================================================================
-/** Vertical fader with a pill cap (tone sliders). Bipolar parameters draw from the centre. */
+/** Vertical fader with a pill cap (tone sliders). Bipolar parameters draw from the centre. The knobs' gestures. */
 class Fader : public ParameterControl
 {
 public:
@@ -168,7 +169,7 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
-    void mouseDoubleClick (const juce::MouseEvent&) override { resetToDefault(); }
+    void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
     juce::Rectangle<float> getCapBounds() const;
@@ -177,6 +178,7 @@ private:
     juce::String caption;
     bool dragging = false;
     float lastY = 0.0f;
+    void showTextEntry();
     juce::Rectangle<float> getTrack() const;
 };
 

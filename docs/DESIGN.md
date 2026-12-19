@@ -92,7 +92,7 @@ Values and names: `fonts::medium` 11–14 px. Never use the system font directly
 
 ## 7. Interaction conventions
 
-- Drag vertical to change, **shift = fine**, **double-click or alt-click = reset**, **cmd-click = type a value**,
+- Drag vertical to change, **shift = fine**, **double-click = type a value**, **cmd-click (ctrl on Windows) or alt-click = reset**,
   mouse wheel nudges, right-click = native context menu (with host automation items).
 - Display: drag handles vertically (ST Sat: band level), drag crossovers horizontally, double-click empty space to add.
 - Esc / × / click-outside closes popovers. Cmd-Z / Cmd-Shift-Z undo/redo everywhere.

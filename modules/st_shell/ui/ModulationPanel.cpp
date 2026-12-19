@@ -505,7 +505,7 @@ private:
 };
 
 //==============================================================================
-/** Bipolar depth slider: drag horizontally, shift = fine, double-click = 0. */
+/** Bipolar depth slider: drag horizontally, shift = fine, double-click types, Cmd-click or alt-click = 0. */
 class DepthSlider : public juce::Component, public juce::SettableTooltipClient
 {
 public:
@@ -513,7 +513,7 @@ public:
     {
         setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
         setRepaintsOnMouseActivity (true);
-        setTooltip ("Depth: drag to adjust (shift = fine), double-click to reset");
+        setTooltip (juce::String ("Depth: drag to adjust (shift = fine), double-click to type, ") + platform::kCmdKey + "-click to reset");
     }
 
     std::function<void()> onDragStart;
@@ -576,6 +576,12 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (e.mods.isCommandDown() || e.mods.isAltDown())
+        {
+            if (onDragStart) onDragStart();
+            set (0.0f);
+            return;
+        }
         dragging = true;
         lastX = e.position.x;
         if (onDragStart) onDragStart();
@@ -584,6 +590,7 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (! dragging) return;
         const float trackW = juce::jmax (40.0f, (float) getWidth() - 44.0f);
         const float dx = e.position.x - lastX;
         lastX = e.position.x;
@@ -597,10 +604,16 @@ public:
         repaint();
     }
 
-    void mouseDoubleClick (const juce::MouseEvent&) override
+    void mouseDoubleClick (const juce::MouseEvent& e) override
     {
-        if (onDragStart) onDragStart();
-        set (0.0f);
+        if (e.mods.isAnyModifierKeyDown() || e.mods.isPopupMenu()) return;
+        entry.open (*this, getLocalBounds().removeFromRight (48).withSizeKeepingCentre (48, juce::jmin (18, getHeight())),
+                    params::formatPercent (value * 100.0f, true), [this] (const juce::String& text)
+        {
+            if (! text.containsAnyOf ("0123456789")) return;
+            if (onDragStart) onDragStart();
+            set (text.retainCharacters ("+-.0123456789").getFloatValue() * 0.01f);
+        });
     }
 
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
@@ -613,6 +626,7 @@ public:
 
 private:
     juce::Colour colour;
+    ValueEntry entry;
     float value = 0.0f, lastX = 0.0f;
     bool dragging = false, active = true;
 

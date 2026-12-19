@@ -1,6 +1,7 @@
 // ST Shell modulation tests. Console app; exit code = number of failed checks.
 
 #include <st_shell/st_shell.h>
+#include <st_shell/testing/st_gestures.h>
 
 #include <atomic>
 #include <cstdarg>
@@ -599,6 +600,51 @@ int countEnabledItems (const juce::PopupMenu& menu)
     return n;
 }
 
+/** Double-click types, Cmd-click resets: on every kind of control that holds a number. */
+void testGestures()
+{
+    using namespace st::testing;
+    Config cfg;
+    TestProcessor proc (cfg);
+    juce::Component root;
+    root.setSize (700, 200);
+    auto& drive = *proc.apvts.getParameter ("drive");
+    auto& mix = *proc.apvts.getParameter ("mix");
+    auto report = [] (bool ok, const juce::String& what) { check (ok, what.toRawUTF8()); };
+
+    st::Knob knob (drive, &proc.undo, "Drive"), dial (drive, &proc.undo, "Drive");
+    st::NumberBox box (mix, &proc.undo, "Mix"), flat (mix, &proc.undo, "Mix");
+    st::Fader fader (mix, &proc.undo, "Mix");
+    flat.setFlatStyle (true);
+    dial.setLook (st::Knob::Look::dial);
+    dial.setRimParameter (&mix, "Mix");
+    int x = 10;
+    for (juce::Component* c : { (juce::Component*) &knob, (juce::Component*) &box, (juce::Component*) &flat, (juce::Component*) &fader, (juce::Component*) &dial })
+    {
+        root.addAndMakeVisible (*c);
+        c->setBounds (x, 10, c == &dial ? 170 : 80, c == &dial ? 180 : c == &box || c == &flat ? 24 : 110);
+        x += c->getWidth() + 10;
+    }
+    check (checkGestures (root, report) == 5, "every control was tried");
+
+    // the ring of a dial is a value of its own
+    const auto d = dial.getDialBounds();
+    checkGesturesAt (dial, d.getCentre().translated (0.0f, -d.getHeight() * 0.5f + 5.0f), mix, report);
+
+    // Escape leaves the value alone, Alt-click always resets, and the other way round still works
+    drive.setValueNotifyingHost (0.9f);
+    const float kept = drive.getValue();
+    doubleClick (knob, knob.getDialBounds().getCentre());
+    if (auto* field = openField (knob)) { field->setText ("1", false); field->onEscapeKey(); }
+    check (juce::exactlyEqual (drive.getValue(), kept), "Escape keeps the value");
+    click (box, { 20.0f, 12.0f }, juce::ModifierKeys::altModifier);
+    check (std::abs (mix.getValue() - mix.getDefaultValue()) < 1.0e-4f, "Alt-click resets a number box");
+    st::Knob::setDoubleClickEntersValue (false);
+    doubleClick (knob, knob.getDialBounds().getCentre());
+    check (std::abs (drive.getValue() - drive.getDefaultValue()) < 1.0e-4f, "swapped: double-click resets");
+    st::Knob::setDoubleClickEntersValue (true);
+}
+
 void testStrip()
 {
     std::printf ("Modulation strip / trails / source visibility\n");
@@ -791,6 +837,7 @@ int main()
         testClamping();
         testNoAllocation();
         testUi();
+        testGestures();
         testStrip();
     }
 

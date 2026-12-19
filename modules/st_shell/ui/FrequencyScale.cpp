@@ -766,8 +766,9 @@ void FrequencyScale::mouseDown (const juce::MouseEvent& e)
     endWheel();
     const auto z = zoneAt (e.position);
     if (z == Zone::none) return;
-    if (z != Zone::ruler && (e.mods.isAltDown() || e.mods.isCommandDown()))
+    if (e.mods.isAltDown() || e.mods.isCommandDown())
     {
+        if (z == Zone::ruler) { resetToDefault(); return; }
         qAttachment.setValueAsCompleteGesture (qParam.convertFrom0to1 (qParam.getDefaultValue()));
         return;
     }

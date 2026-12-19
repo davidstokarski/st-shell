@@ -387,7 +387,7 @@ void NumberBox::paint (juce::Graphics& g)
         g.drawText (caption, area.removeFromLeft (wc), juce::Justification::centredLeft, false);
         g.setFont (flatValueFont());
         g.setColour (over || t.isSilk() ? t.text : t.text.withAlpha (0.85f));
-        g.drawText (value, area, juce::Justification::centredLeft, false);
+        if (! valueEntry.isOpen()) g.drawText (value, area, juce::Justification::centredLeft, false);
         return;
     }
 
@@ -410,6 +410,12 @@ void NumberBox::mouseDown (const juce::MouseEvent& e)
 {
     if (e.mods.isPopupMenu()) { showContextMenu ({}); return; }
     if (e.mods.isAltDown()) { resetToDefault(); return; }
+    if (e.mods.isCommandDown())
+    {
+        if (Knob::doubleClickEntersValue()) resetToDefault();
+        else showTextEntry();
+        return;
+    }
     dragging = true;
     lastY = e.position.y;
     beginEdit();
@@ -435,7 +441,25 @@ void NumberBox::mouseUp (const juce::MouseEvent& e)
     repaint();
 }
 
-void NumberBox::mouseDoubleClick (const juce::MouseEvent&) { resetToDefault(); }
+void NumberBox::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (e.mods.isAnyModifierKeyDown() || e.mods.isPopupMenu()) return;
+    if (Knob::doubleClickEntersValue()) showTextEntry();
+    else resetToDefault();
+}
+
+void NumberBox::showTextEntry()
+{
+    auto area = getLocalBounds();
+    if (flat && caption.isNotEmpty())   // the caption stays, the field takes the value's place
+    {
+        const float wc = fonts::stringWidth (flatCaptionFont(), caption + " ") + 3.0f;
+        const float wv = fonts::stringWidth (flatValueFont(), param.getCurrentValueAsText()) + 1.0f;
+        const int left = juce::roundToInt (((float) getWidth() - wc - wv) * 0.5f + wc) - 4;
+        area = area.withLeft (juce::jlimit (0, juce::jmax (0, getWidth() - 48), left));
+    }
+    openValueEntry (area.withSizeKeepingCentre (juce::jmin (area.getWidth(), 76), juce::jmin (area.getHeight(), 20)));
+}
 
 //==============================================================================
 IconButton::IconButton (icons::Icon i, const juce::String& tip) : juce::Button (tip), icon (i), onColour (Theme::get().accent)
@@ -574,6 +598,12 @@ void Fader::mouseDown (const juce::MouseEvent& e)
 {
     if (e.mods.isPopupMenu()) { showContextMenu ({}); return; }
     if (e.mods.isAltDown()) { resetToDefault(); return; }
+    if (e.mods.isCommandDown())
+    {
+        if (Knob::doubleClickEntersValue()) resetToDefault();
+        else showTextEntry();
+        return;
+    }
     dragging = true;
     lastY = e.position.y;
     beginEdit();
@@ -597,6 +627,18 @@ void Fader::mouseUp (const juce::MouseEvent&)
     dragging = false;
     endEdit();
     repaint();
+}
+
+void Fader::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (e.mods.isAnyModifierKeyDown() || e.mods.isPopupMenu()) return;
+    if (Knob::doubleClickEntersValue()) showTextEntry();
+    else resetToDefault();
+}
+
+void Fader::showTextEntry()
+{
+    openValueEntry (getLocalBounds().removeFromBottom (16).withSizeKeepingCentre (juce::jmin (getWidth(), 56), 16));
 }
 
 void Fader::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)

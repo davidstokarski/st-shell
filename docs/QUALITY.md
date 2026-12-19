@@ -33,5 +33,5 @@
 - Heavy work (blur images, path building for static things) cached and invalidated on change.
 
 ## Interaction
-- Every control: drag, shift-drag, double-click reset, cmd-click entry, wheel, right-click menu (native), undo/redo.
+- Every control: drag, shift-drag, double-click entry, cmd-click reset (`testing/st_gestures.h` runs both on the whole editor), wheel, right-click menu (native), undo/redo.
 - Popovers: ×, Esc, reopen shows the correct state.
