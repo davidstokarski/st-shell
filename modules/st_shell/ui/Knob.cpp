@@ -45,13 +45,15 @@ void ParameterControl::setNormalisedAsGesture (float n)
     nameUndoStep();
 }
 
-void ParameterControl::nameUndoStep()
+void ParameterControl::nameUndoStep() { nameUndoStep (param); }
+
+void ParameterControl::nameUndoStep (juce::RangedAudioParameter& p)
 {
     // the undo history list shows this: "Threshold -6.00 dB"
     if (undo == nullptr) return;
-    auto value = param.getCurrentValueAsText();
-    if (const auto label = param.getLabel(); label.isNotEmpty() && ! value.endsWith (label)) value << " " << label;
-    undo->setCurrentTransactionName (param.getName (48) + "  " + value);
+    auto value = p.getCurrentValueAsText();
+    if (const auto label = p.getLabel(); label.isNotEmpty() && ! value.endsWith (label)) value << " " << label;
+    undo->setCurrentTransactionName (p.getName (48) + "  " + value);
 }
 
 void ParameterControl::resetToDefault()
@@ -61,22 +63,28 @@ void ParameterControl::resetToDefault()
 
 void ParameterControl::showContextMenu (std::function<void (juce::PopupMenu&)> addOwnItems)
 {
+    showContextMenuFor (param, std::move (addOwnItems), extendContextMenu, [this] { resetToDefault(); });
+}
+
+void ParameterControl::showContextMenuFor (juce::RangedAudioParameter& p, std::function<void (juce::PopupMenu&)> addOwnItems,
+                                           std::function<void (juce::PopupMenu&)> extend, std::function<void()> reset)
+{
     juce::PopupMenu menu;
-    menu.addSectionHeader (param.getName (64));
+    menu.addSectionHeader (p.getName (64));
 
     if (addOwnItems) addOwnItems (menu);
-    if (extendContextMenu) extendContextMenu (menu);
+    if (extend) extend (menu);
 
-    menu.addItem ("Reset to default", [safe = juce::Component::SafePointer<ParameterControl> (this)]
+    menu.addItem ("Reset to default", [safe = juce::Component::SafePointer<ParameterControl> (this), reset]
     {
-        if (safe != nullptr) safe->resetToDefault();
+        if (safe != nullptr && reset) reset();
     });
 
     if (auto* editor = findParentComponentOfClass<juce::AudioProcessorEditor>())
     {
         if (auto* ctx = editor->getHostContext())
         {
-            if (auto hostMenu = ctx->getContextMenuForParameter (&param))
+            if (auto hostMenu = ctx->getContextMenuForParameter (&p))
             {
                 auto hm = hostMenu->getEquivalentPopupMenu();
                 if (hm.getNumItems() > 0)
@@ -108,15 +116,21 @@ Knob::~Knob()
 void Knob::setModulationSource (std::function<ModulationDisplay()> fn)
 {
     modSource = std::move (fn);
-    if (modSource || rimActivity) startTimerHz (30);
-    else { stopTimer(); modState = {}; repaint(); }
+    if (! modSource) { modState = {}; repaint(); }
+    updateTimer();
+}
+
+void Knob::updateTimer()
+{
+    if (modSource || rimActivity || rimBinding.display) startTimerHz (30);
+    else stopTimer();
 }
 
 void Knob::setRimActivitySource (std::function<float()> fn)
 {
     rimActivity = std::move (fn);
-    if (modSource || rimActivity) startTimerHz (30);
-    else { stopTimer(); rimActivityValue = 0.0f; repaint(); }
+    if (! rimActivity) { rimActivityValue = 0.0f; repaint(); }
+    updateTimer();
 }
 
 void Knob::setModulationDropHint (bool show, juce::Colour c)
@@ -151,7 +165,7 @@ bool Knob::isInterestedInDragSource (const SourceDetails& d)
 {
     int index = 0;
     juce::Colour c;
-    return onModulationDropped != nullptr && isEnabled() && parseModulationDrag (d.description, index, c);
+    return (onModulationDropped != nullptr || rimBinding.dropped != nullptr) && isEnabled() && parseModulationDrag (d.description, index, c);
 }
 
 void Knob::itemDragEnter (const SourceDetails& d)
@@ -161,24 +175,56 @@ void Knob::itemDragEnter (const SourceDetails& d)
     if (parseModulationDrag (d.description, index, c))
         modDropColour = c;
     modDropHover = true;
+    itemDragMove (d);
     repaint();
+}
+
+void Knob::itemDragMove (const SourceDetails& d)
+{
+    // a dial takes the source with the part under the pointer
+    const bool onRim = rimBinding.dropped != nullptr
+                    && (onModulationDropped == nullptr || isRimZone (zoneAt (d.localPosition.toFloat())));
+    if (onRim != rimDropHover) { rimDropHover = onRim; repaint(); }
 }
 
 void Knob::itemDragExit (const SourceDetails&)
 {
-    modDropHover = false;
+    modDropHover = rimDropHover = false;
     repaint();
 }
 
 void Knob::itemDropped (const SourceDetails& d)
 {
-    modDropHover = false;
+    itemDragMove (d);
+    const bool onRim = rimDropHover;
+    modDropHover = rimDropHover = false;
     repaint();
 
     int index = 0;
     juce::Colour c;
-    if (onModulationDropped && parseModulationDrag (d.description, index, c))
-        onModulationDropped (index);
+    if (! parseModulationDrag (d.description, index, c)) return;
+    if (onRim) { if (auto fn = rimBinding.dropped) fn (index); }
+    else if (onModulationDropped) onModulationDropped (index);
+}
+
+void Knob::setModulationZoneBinding (int, Binding b)
+{
+    rimBinding = std::move (b);
+    if (! rimBinding.display) { rimModState = {}; repaint(); }
+    updateTimer();
+}
+
+void Knob::setModulationZoneHint (int, bool show, juce::Colour c)
+{
+    if (show == rimDropHint && (c == modDropColour || ! show)) return;
+    rimDropHint = show;
+    if (show) modDropColour = c;
+    repaint();
+}
+
+juce::Point<float> Knob::getModulationZoneAnchor (int) const
+{
+    return getModulationAnchor().translated (modState.active ? 9.0f : 0.0f, 0.0f);   // next to the middle's dot
 }
 
 void Knob::timerCallback()
@@ -187,6 +233,16 @@ void Knob::timerCallback()
     {
         const float v = rimActivity();
         if (std::abs (v - rimActivityValue) > 0.01f) { rimActivityValue = v; repaint(); }
+    }
+    if (rimBinding.display)
+    {
+        const auto m = rimBinding.display (rimNorm);
+        if (m.active != rimModState.active || std::abs (m.current - rimModState.current) > 0.001f || m.colour != rimModState.colour
+            || std::abs (m.lo - rimModState.lo) > 0.001f || std::abs (m.hi - rimModState.hi) > 0.001f)
+        {
+            rimModState = m;
+            repaint();
+        }
     }
     if (! modSource) return;
     auto m = modSource();
@@ -214,15 +270,17 @@ float Knob::getCaptionHeight() const noexcept
 juce::Rectangle<float> Knob::getDialBounds() const
 {
     auto r = getLocalBounds().toFloat();
-    r.removeFromBottom (getCaptionHeight());
-    const float d = juce::jmin (r.getWidth(), r.getHeight());
+    r.removeFromBottom (getCaptionHeight() - captionOverlap);
+    const float d = juce::jmin (r.getWidth(), r.getHeight(), dialSize > 0.0f ? dialSize : 1.0e6f);
     return r.withSizeKeepingCentre (d, d);
 }
 
 juce::Point<float> Knob::getModulationAnchor() const
 {
     auto textArea = getLocalBounds().toFloat().removeFromBottom (juce::jmax (12.0f, getCaptionHeight()));
-    const float w = fonts::stringWidth (fonts::caption (size == Size::small ? 10.0f : 11.5f), label.toUpperCase());
+    if (isDial() && rimParam != nullptr)
+        return { captionSplit().getEnd() + fonts::stringWidth (fonts::caption (captionFontHeight()), rimLabel) + 9.0f, textArea.getCentreY() };
+    const float w = fonts::stringWidth (fonts::caption (captionFontHeight()), fonts::captionText (label));
     return { textArea.getCentreX() + w * 0.5f + 8.0f, textArea.getCentreY() };
 }
 
@@ -240,6 +298,16 @@ Knob::Geometry Knob::geometry() const
     {
         gm.discR = recessed ? gm.outerR * 0.74f : gm.outerR * 0.96f;
         gm.rimW = gm.outerR - gm.discR;
+    }
+    else if (look == Look::dial)
+    {
+        // face, well with the ring in it, the ring's modulation arc, the middle's modulation arc
+        gm.discR = gm.R * (rimStyle == RimStyle::ticks ? 0.6f : 0.576f);
+        gm.outerR = gm.R * (rimStyle == RimStyle::ticks ? 0.8133f : 0.8f);
+        gm.rimW = gm.outerR - gm.discR;
+        gm.rimModR = gm.R * 0.866f;
+        gm.modR = gm.R * 0.9333f;
+        gm.modW = juce::jmax (1.8f, gm.R * 0.0375f);
     }
     return gm;
 }
@@ -398,8 +466,8 @@ void Knob::paintGlass (juce::Graphics& g, const Geometry& gm, float valueA, bool
     g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2c2a31).withAlpha (0.94f).overlaidWith (lift), centre.x, centre.y - discR,
                                              juce::Colour (0xff19181c).withAlpha (0.94f).overlaidWith (lift), centre.x, centre.y + discR, false));
     g.fillEllipse (circle (discR));
-    g.setColour (juce::Colour (0xff77757f).withAlpha (enabled ? 1.0f : 0.45f));
-    arc (discR - 0.5f, startA, endA, 1.6f * 0.8f);
+    g.setColour ((t.isSilk() ? t.silkOutline : juce::Colour (0xff77757f)).withAlpha (enabled ? 1.0f : 0.45f));
+    arc (discR - 0.5f, startA, endA, t.isSilk() ? 1.04f : 1.6f * 0.8f);
     g.setColour (col);
     const float vr = discR - 6.0f * juce::jmax (0.62f, unit), vw = juce::jmax (1.8f, 3.0f * unit);
     const float start = bipolar ? 0.0f : startA;
@@ -407,10 +475,284 @@ void Knob::paintGlass (juce::Graphics& g, const Geometry& gm, float valueA, bool
     arc (vr, start, std::abs (valueA - start) < least ? start + least : valueA, vw);
 }
 
+//==============================================================================
+// Look::dial
+static constexpr float dialTravel = 140.0f * juce::MathConstants<float>::pi / 180.0f;
+
+float Knob::captionFontHeight() const noexcept
+{
+    if (Theme::get().isSilk()) return 11.5f;   // fonts::caption adds .6
+    return size == Size::small ? 10.0f : 11.5f;
+}
+
+float Knob::rimAngle (float n) const
+{
+    if (! hasRimCentre || rimParam == nullptr) return dialTravel * (2.0f * n - 1.0f);
+    const auto& r = rimParam->getNormalisableRange();
+    const float v = rimParam->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, n));
+    return v >= rimCentre ? dialTravel * (v - rimCentre) / juce::jmax (1.0e-6f, r.end - rimCentre)
+                          : -dialTravel * (rimCentre - v) / juce::jmax (1.0e-6f, rimCentre - r.start);
+}
+
+juce::Range<float> Knob::captionSplit() const
+{
+    const auto bold = fonts::caption (captionFontHeight()), light = fonts::medium (captionFontHeight() + 0.6f);
+    const float a = fonts::stringWidth (bold, label), s = fonts::stringWidth (light, " / "), b = fonts::stringWidth (light, rimLabel);
+    const float x = ((float) getWidth() - a - s - b) * 0.5f;
+    return { x + a, x + a + s };
+}
+
+void Knob::setRimAsGesture (float n)
+{
+    if (! hasRimControl()) return;
+    rimAttachment->setValueAsCompleteGesture (rimParam->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, n)));
+    nameUndoStep (*rimParam);
+}
+
+void Knob::resetRim()
+{
+    if (hasRimControl()) setRimAsGesture (rimParam->getDefaultValue());
+}
+
+bool Knob::hitTest (int x, int y)
+{
+    if (! isDial()) return true;
+    const juce::Point<float> p ((float) x, (float) y);
+    return (size != Size::mini && p.y > (float) getHeight() - getCaptionHeight())
+        || p.getDistanceFrom (getDialBounds().getCentre()) <= getDialBounds().getWidth() * 0.5f + 2.0f;
+}
+
+void Knob::paintDial (juce::Graphics& g, const Geometry& gm, float)
+{
+    const auto& t = Theme::get();
+    const bool enabled = isEnabled();
+    const auto centre = gm.centre;
+    const float u = gm.R / 75.0f;                     // the dial was drawn at a radius of 75
+    const auto col = enabled ? colour : t.textFaint;
+    const auto zone = dragging ? dragZone : hoverZone;
+    const bool live = enabled && (hovering || dragging);
+    const bool overRim = live && zone == Zone::rim, overFace = live && zone == Zone::value;
+    const float valueA = dialTravel * (2.0f * normValue - 1.0f);
+    const float rimA = rimParam != nullptr ? rimAngle (rimNorm) : 0.0f;
+
+    auto circle = [centre] (float r) { return juce::Rectangle<float> (2.0f * r, 2.0f * r).withCentre (centre); };
+    auto arc = [&g, centre] (float r, float a0, float a1, float width, juce::PathStrokeType::EndCapStyle cap = juce::PathStrokeType::rounded)
+    {
+        juce::Path p;
+        p.addCentredArc (centre.x, centre.y, r, r, 0.0f, juce::jmin (a0, a1), juce::jmax (a0, a1), true);
+        g.strokePath (p, juce::PathStrokeType (width, juce::PathStrokeType::curved, cap));
+    };
+    auto radial = [centre] (juce::Path& p, float r0, float r1, float a)
+    {
+        p.startNewSubPath (centre.getPointOnCircumference (r0, a));
+        p.lineTo (centre.getPointOnCircumference (r1, a));
+    };
+
+    // drop hints: the part that would take the source lights up
+    const auto dropCol = modDropColour.isTransparent() ? t.modulation : modDropColour;
+    const bool dropFace = modDropHover && ! rimDropHover, dropRim = modDropHover && rimDropHover;
+
+    // well of the ring
+    g.setColour (t.silkWell.withAlpha (0.8f));
+    g.fillEllipse (circle (gm.outerR));
+    if (rimDropHint || dropRim)
+    {
+        g.setColour (dropCol.withAlpha (dropRim ? 0.4f : 0.13f));
+        arc ((gm.outerR + gm.discR) * 0.5f, 0.0f, juce::MathConstants<float>::twoPi, gm.outerR - gm.discR - 1.0f, juce::PathStrokeType::butt);
+    }
+    g.setColour (juce::Colours::white.withAlpha (overRim ? 0.18f : 0.1f));
+    g.drawEllipse (circle (gm.outerR - 0.4f), 0.8f);
+
+    if (rimParam != nullptr && rimStyle == RimStyle::ticks)
+    {
+        juce::Path on, off;
+        const float r0 = gm.discR + 3.0f * u;
+        for (int i = 0; i < 57; ++i)
+        {
+            const float a = juce::degreesToRadians (-140.0f + 5.0f * (float) i);
+            const float len = 3.0f + 9.0f * std::exp (-0.028f * (float) i) * (i % 7 == 0 ? 1.0f : i % 7 == 3 ? 0.55f : 0.2f);
+            radial (a <= rimA + 0.0002f ? on : off, r0, r0 + len * u, a);
+        }
+        const juce::PathStrokeType st (1.9f * u, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+        g.setColour (overRim ? t.silkTick.brighter (0.25f) : t.silkTick);
+        g.strokePath (off, st);
+        g.setColour (overRim ? col.interpolatedWith (juce::Colours::white, 0.12f) : col.interpolatedWith (t.silkFace, 0.12f));
+        g.strokePath (on, st);
+
+        juce::Path mark;
+        radial (mark, gm.discR + 3.4f * u, gm.discR + 13.0f * u, rimA);
+        g.setColour (t.silkMark);
+        g.strokePath (mark, juce::PathStrokeType (2.6f * u, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+    else if (rimParam != nullptr)
+    {
+        const float rr = (gm.discR + gm.outerR) * 0.5f, w = juce::jmax (3.2f, (gm.outerR - gm.discR) * 0.43f);
+        g.setColour (juce::Colours::white.withAlpha (overRim ? 0.11f : 0.055f));
+        arc (rr, -dialTravel, dialTravel, w);
+        if (std::abs (rimA) > 0.1f)
+        {
+            g.setColour (col.interpolatedWith (t.silkFace, overRim ? 0.28f : 0.42f));
+            arc (rr, 0.0f, rimA + (rimA > 0.0f ? -0.06f : 0.06f), w);
+        }
+        juce::Path mark;
+        radial (mark, rr - w * 0.62f, rr + w * 0.62f, rimA);
+        g.setColour (t.silkMark);
+        g.strokePath (mark, juce::PathStrokeType (juce::jmax (1.9f, 2.6f * 0.8f), juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        if (rimLR)
+        {
+            g.setFont (fonts::semibold (11.1f));
+            g.setColour (overRim ? t.text : t.silkInkQuiet);
+            const float dx = gm.outerR * 0.951f + 0.2f, dy = gm.outerR * 0.975f - 4.2f * 0.8f;
+            for (int k = 0; k < 2; ++k)
+                g.drawText (k == 0 ? "L" : "R", juce::Rectangle<float> (14.0f, 12.0f).withCentre ({ centre.x + (k == 0 ? -dx : dx), centre.y + dy }),
+                            juce::Justification::centred, false);
+        }
+    }
+
+    // face
+    const auto lift = juce::Colours::white.withAlpha (overFace ? (dragging ? 0.07f : 0.045f) : 0.0f);
+    g.setGradientFill (juce::ColourGradient (t.silkFaceTop.withAlpha (0.96f).overlaidWith (lift), centre.x, centre.y - gm.discR,
+                                             t.silkFace.withAlpha (0.96f).overlaidWith (lift), centre.x, centre.y + gm.discR, false));
+    g.fillEllipse (circle (gm.discR));
+    if (modDropHint || dropFace)
+    {
+        g.setColour (dropCol.withAlpha (dropFace ? 0.4f : 0.13f));
+        g.fillEllipse (circle (gm.discR - 1.0f));
+    }
+    g.setColour (t.silkOutline.withAlpha (enabled ? 1.0f : 0.45f));
+    arc (gm.discR, -dialTravel - 0.02f, dialTravel + 0.02f, 1.04f);
+
+    {
+        const bool big = rimStyle == RimStyle::ticks;
+        const float vr = big ? gm.discR - 6.5f * u : gm.discR * 0.8136f, vw = big ? 3.8f * u : juce::jmax (1.9f, 2.8f * 0.8f);
+        const float start = bipolar ? 0.0f : -dialTravel, least = 0.35f / juce::jmax (1.0f, vr);
+        g.setColour (col);
+        arc (vr, start, std::abs (valueA - start) < least ? start + least : valueA, vw);
+    }
+
+    if (centreReadout)
+    {
+        // number over unit; the ring's value with its name while the ring is in use
+        const bool showRim = rimParam != nullptr && (live && (zone == Zone::rim || zone == Zone::rimModDepth));
+        auto text = showRim ? rimParam->getCurrentValueAsText() : getValueText();
+        auto unit = text.fromLastOccurrenceOf (" ", false, false);
+        auto number = text.upToLastOccurrenceOf (" ", false, false);
+        if (number.isEmpty()) { number = text; unit = {}; }
+        if (showRim) unit = rimLabel + (unit.isNotEmpty() ? " " + unit : juce::String());
+
+        auto font = fonts::semibold (23.0f * 1.21f * u);
+        const float room = (gm.discR - 10.0f * u) * 1.9f, w = fonts::stringWidth (font, number);
+        if (w > room) font = font.withHeight (font.getHeight() * room / w);
+        g.setFont (font);
+        g.setColour (enabled ? t.text : t.textFaint);
+        g.drawText (number, juce::Rectangle<float> (gm.discR * 2.0f, 30.0f * u).withCentre ({ centre.x, centre.y - 1.4f * u }), juce::Justification::centred, false);
+        g.setFont (fonts::medium (juce::jmax (9.6f, 10.5f * 1.21f * u)));
+        g.setColour (showRim ? t.silkInk : t.textDim);
+        g.drawText (unit, juce::Rectangle<float> (gm.discR * 2.0f, 16.0f * u).withCentre ({ centre.x, centre.y + 18.2f * u }), juce::Justification::centred, false);
+    }
+
+    // modulation: the outer arc belongs to the middle, the inner one to the ring
+    auto modArc = [&] (const ModulationDisplay& m, float r, bool active, std::function<float (float)> angleOf)
+    {
+        const auto mc = m.colour.isTransparent() ? t.modulation : m.colour;
+        g.setColour (juce::Colours::white.withAlpha (active ? 0.14f : 0.06f));
+        arc (r, -dialTravel - 0.02f, dialTravel + 0.02f, 2.4f * 0.8f);
+        const float a0 = angleOf (juce::jmin (m.lo, m.hi)), a1 = angleOf (juce::jmax (m.lo, m.hi));
+        if (active) { g.setColour (mc.withAlpha (0.28f)); arc (r, a0, a1 + 0.001f, 6.0f * 0.8f); }
+        g.setColour (mc);
+        arc (r, a0, a1 + 0.001f, 2.8f * 0.8f);
+        g.setColour (t.silkMark);
+        g.fillEllipse (juce::Rectangle<float> (5.3f, 5.3f).withCentre (centre.getPointOnCircumference (r, angleOf (m.current))));
+    };
+    if (rimBinding.display && rimModState.active)
+        modArc (rimModState, gm.rimModR, live && zone == Zone::rimModDepth, [this] (float n) { return rimAngle (n); });
+    if (modSource && modState.active)
+        modArc (modState, gm.modR, live && zone == Zone::modDepth, [] (float n) { return dialTravel * (2.0f * juce::jlimit (0.0f, 1.0f, n) - 1.0f); });
+}
+
+void Knob::drawCaptionValue (juce::Graphics& g, const juce::String& text, juce::Colour c)
+{
+    const auto area = getLocalBounds().toFloat().removeFromBottom (getCaptionHeight());
+    const auto font = fonts::caption (captionFontHeight());
+    const float w = fonts::stringWidth (font, text) + 1.0f;
+    float x = area.getCentreX() - w * 0.5f;
+    if ((modSource && modState.active) || (rimBinding.display && rimModState.active))
+        x = juce::jmin (x, getModulationAnchor().x - 7.0f - w);
+    g.setFont (font);
+    g.setColour (c);
+    g.drawText (text, juce::Rectangle<float> (juce::jmax (0.0f, x), area.getY(), w + 2.0f, area.getHeight()), juce::Justification::centredLeft, false);
+}
+
+void Knob::paintDialCaption (juce::Graphics& g)
+{
+    if (size == Size::mini) return;
+    const auto& t = Theme::get();
+    const float h = captionFontHeight();
+    const auto area = getLocalBounds().toFloat().removeFromBottom (getCaptionHeight());
+    const auto zone = dragging ? dragZone : hoverZone;
+    const bool live = isEnabled() && (hovering || dragging);
+    const auto bold = fonts::caption (h), light = fonts::medium (h + 0.6f);
+
+    if (modDropHover)
+    {
+        g.setColour (modDropColour.isTransparent() ? t.modulation : modDropColour);
+        g.setFont (bold);
+        g.drawText ("Modulate " + (rimDropHover ? rimLabel : label), area.expanded (20.0f, 0.0f), juce::Justification::centred, false);
+        return;
+    }
+    if (live && (zone == Zone::modDepth || zone == Zone::rimModDepth))
+    {
+        const auto& m = zone == Zone::modDepth ? modState : rimModState;
+        drawCaptionValue (g, (zone == Zone::modDepth ? label : rimLabel) + " depth " + juce::String (juce::roundToInt ((m.hi - m.lo) * 100.0f)) + "%",
+                          m.colour.isTransparent() ? t.modulation : m.colour);
+        return;
+    }
+    if ((live || showValueAlways) && ! centreReadout)
+    {
+        const bool rim = live && zone == Zone::rim && rimParam != nullptr;
+        drawCaptionValue (g, (rim ? rimLabel : label) + " " + (rim ? rimParam->getCurrentValueAsText() : getValueText()), t.text);
+        return;
+    }
+
+    // "Middle / Ring", the part in use brighter
+    const bool rimHot = live && zone == Zone::rim;
+    const auto split = captionSplit();
+    const auto ink = isEnabled() ? t.silkInk : t.textFaint, quiet = t.textFaint;
+    g.setFont (bold);
+    g.setColour (rimHot ? quiet : ink);
+    g.drawText (label, area.withRight (split.getStart()).withLeft (0.0f), juce::Justification::centredRight, false);
+    if (rimParam != nullptr)
+    {
+        g.setFont (light);
+        g.setColour (quiet);
+        g.drawText (" / ", juce::Rectangle<float> (split.getStart(), area.getY(), split.getLength(), area.getHeight()), juce::Justification::centred, false);
+        g.setColour (rimHot ? t.text : quiet);
+        g.drawText (rimLabel, area.withLeft (split.getEnd()).withRight ((float) getWidth() + 20.0f), juce::Justification::centredLeft, false);
+    }
+
+    auto dot = [&g] (juce::Point<float> c, juce::Colour dc) { g.setColour (dc); g.fillEllipse (juce::Rectangle<float> (5.4f, 5.4f).withCentre (c)); };
+    if (modSource && modState.active) dot (getModulationAnchor(), modState.colour.isTransparent() ? t.modulation : modState.colour);
+    if (rimBinding.display && rimModState.active) dot (getModulationZoneAnchor (0), rimModState.colour.isTransparent() ? t.modulation : rimModState.colour);
+}
+
 Knob::Zone Knob::zoneAt (juce::Point<float> p) const
 {
     const auto gm = geometry();
     const float d = p.getDistanceFrom (gm.centre);
+    if (isDial())
+    {
+        const bool rim = hasRimControl();
+        if (size != Size::mini && p.y > (float) getHeight() - getCaptionHeight())
+            return rim && p.x > captionSplit().getStart() + 2.0f ? Zone::rim : Zone::value;
+        if (d <= gm.discR + 1.0f) return Zone::value;
+
+        const bool arc = modSource && modState.active && onModulationDepthDrag != nullptr;
+        const bool rimArc = rim && rimModState.active && rimBinding.depthDrag != nullptr;
+        if (arc && d >= (rimArc ? (gm.modR + gm.rimModR) * 0.5f : gm.modR - gm.modW * 0.5f - 2.0f)) return Zone::modDepth;
+        if (rimArc && d >= gm.rimModR - gm.modW * 0.5f - 1.0f) return Zone::rimModDepth;
+        return rim ? Zone::rim : Zone::value;
+    }
     if (modSource && modState.active && onModulationDepthDrag && d >= gm.outerR - 0.5f && d <= gm.R + 4.0f)
         return Zone::modDepth;
     if ((look == Look::ringed || ((look == Look::arc || look == Look::flat || look == Look::glass) && recessed)) && rimParam != nullptr && d >= gm.discR - 1.0f && d < gm.outerR + (modState.active ? -0.5f : 4.0f))
@@ -465,6 +807,13 @@ void Knob::paint (juce::Graphics& g)
     const float discR = gm.discR;
     const bool rimActive = rimParam != nullptr && ((hovering && hoverZone == Zone::rim) || (dragging && dragZone == Zone::rim));
     const bool modActive = (hovering && hoverZone == Zone::modDepth) || (dragging && dragZone == Zone::modDepth);
+
+    if (look == Look::dial)
+    {
+        paintDial (g, gm, valueA);
+        paintDialCaption (g);
+        return;
+    }
 
     // Modulation-drop hint
     if (modDropHint || modDropHover)
@@ -716,7 +1065,7 @@ void Knob::paint (juce::Graphics& g)
     {
         auto textArea = getLocalBounds().toFloat().removeFromBottom (getCaptionHeight());
         const bool showValue = dragging || hovering || showValueAlways || textEntry != nullptr;
-        const float h = size == Size::small ? 10.0f : 11.5f;
+        const float h = captionFontHeight();
 
         if (modDropHover)
         {
@@ -728,6 +1077,11 @@ void Knob::paint (juce::Graphics& g)
             g.setColour (t.text);
             g.setFont (fonts::semibold (h + 1.0f));
             g.drawText (rimLabel + " " + rimParam->getCurrentValueAsText(), textArea.expanded (20.0f, 0.0f), juce::Justification::centred, false);
+        }
+        else if (t.isSilk() && (modActive || showValue))
+        {
+            drawCaptionValue (g, modActive ? "Depth " + juce::String (juce::roundToInt ((modState.hi - modState.lo) * 100.0f)) + "%" : getValueText(),
+                              ! modActive ? t.text : modState.colour.isTransparent() ? t.modulation : modState.colour);
         }
         else if (modActive)
         {
@@ -745,7 +1099,7 @@ void Knob::paint (juce::Graphics& g)
         }
         else
         {
-            paint::caption (g, label, textArea, enabled ? t.text.withAlpha (0.92f) : t.textFaint, juce::Justification::centred, h);
+            paint::caption (g, label, textArea, enabled ? (t.isSilk() ? t.silkInk : t.text.withAlpha (0.92f)) : t.textFaint, juce::Justification::centred, h);
 
             if (modSource && modState.active)
             {
@@ -760,6 +1114,27 @@ void Knob::paint (juce::Graphics& g)
 
 void Knob::mouseDown (const juce::MouseEvent& e)
 {
+    const auto zone = zoneAt (e.position);
+    if (isRimZone (zone))
+    {
+        // the ring of a dial: the same gestures, on its own parameter
+        if (e.mods.isPopupMenu())
+        {
+            showContextMenuFor (*rimParam, [safe = juce::Component::SafePointer<Knob> (this)] (juce::PopupMenu& m)
+            {
+                m.addItem ("Enter value...", [safe] { if (safe != nullptr) safe->openTextEntry (true); });
+            }, rimBinding.addMenuItems, [this] { resetRim(); });
+            return;
+        }
+        if (e.mods.isAltDown()) { resetRim(); return; }
+        if (e.mods.isCommandDown())
+        {
+            if (doubleClickEntersValue()) resetRim();
+            else openTextEntry (true);
+            return;
+        }
+    }
+
     if (e.mods.isPopupMenu())
     {
         showContextMenu ([this] (juce::PopupMenu& m)
@@ -784,13 +1159,17 @@ void Knob::mouseDown (const juce::MouseEvent& e)
 
     dragging = true;
     lastDragPos = e.position;
-    dragZone = zoneAt (e.position);
+    dragZone = hoverZone = zone;
 
     if (dragZone == Zone::rim && rimAttachment != nullptr)
         rimAttachment->beginGesture();
     else if (dragZone == Zone::modDepth)
     {
         if (onModulationDepthBegin) onModulationDepthBegin();
+    }
+    else if (dragZone == Zone::rimModDepth)
+    {
+        if (rimBinding.depthBegin) rimBinding.depthBegin();
     }
     else
         beginEdit();
@@ -819,6 +1198,10 @@ void Knob::mouseDrag (const juce::MouseEvent& e)
     {
         if (onModulationDepthDrag) onModulationDepthDrag (d);
     }
+    else if (dragZone == Zone::rimModDepth)
+    {
+        if (rimBinding.depthDrag) rimBinding.depthDrag (d);
+    }
     else
     {
         normValue = juce::jlimit (0.0f, 1.0f, normValue + d);
@@ -833,11 +1216,15 @@ void Knob::mouseUp (const juce::MouseEvent& e)
     dragging = false;
 
     if (dragZone == Zone::rim && rimAttachment != nullptr)
+    {
         rimAttachment->endGesture();
+        if (isDial()) nameUndoStep (*rimParam);
+    }
     else if (dragZone == Zone::modDepth)
     {
         if (onModulationDepthEnd) onModulationDepthEnd();
     }
+    else if (dragZone == Zone::rimModDepth) {}
     else
         endEdit();
 
@@ -849,6 +1236,18 @@ void Knob::mouseUp (const juce::MouseEvent& e)
 void Knob::mouseDoubleClick (const juce::MouseEvent& e)
 {
     if (e.mods.isPopupMenu()) return;
+
+    if (isDial() && hasRimControl())
+    {
+        const auto zone = zoneAt (e.position);
+        if (zone == Zone::modDepth || zone == Zone::rimModDepth) return;   // a depth has no default to go back to
+        if (zone == Zone::rim)
+        {
+            if (doubleClickEntersValue()) openTextEntry (true);
+            else resetRim();
+            return;
+        }
+    }
 
     if (zoneAt (e.position) == Zone::rim && rimAttachment != nullptr)
         rimAttachment->setValueAsCompleteGesture (rimParam->convertFrom0to1 (rimParam->getDefaultValue()));
@@ -864,6 +1263,12 @@ void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDeta
     const float dy = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX;
     if (dy == 0.0f) return;
 
+    if (isDial() && isRimZone (zoneAt (e.position)))
+    {
+        setRimAsGesture (rimNorm + step * (dy > 0 ? 1.0f : -1.0f) * juce::jmin (4.0f, 1.0f + std::abs (dy) * 4.0f));
+        return;
+    }
+
     const int steps = param.getNumSteps();
     float n = normValue;
     if (steps > 1 && steps < 64)
@@ -874,8 +1279,11 @@ void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDeta
     setNormalisedAsGesture (n);
 }
 
-void Knob::showTextEntry()
+void Knob::showTextEntry() { openTextEntry (false); }
+
+void Knob::openTextEntry (bool forRim)
 {
+    textEntryForRim = forRim && hasRimControl();
     textEntry = std::make_unique<juce::TextEditor>();
     auto& ed = *textEntry;
     addAndMakeVisible (ed);
@@ -884,7 +1292,7 @@ void Knob::showTextEntry()
     ed.setBounds (area.withSizeKeepingCentre (juce::jmax (56, getWidth() - 4), area.getHeight()));
     ed.setJustification (juce::Justification::centred);
     ed.setFont (fonts::semibold (12.0f));
-    ed.setText (param.getText (normValue, 32), false);
+    ed.setText (textEntryForRim ? rimParam->getText (rimNorm, 32) : param.getText (normValue, 32), false);
     ed.selectAll();
     ed.setSelectAllWhenFocused (true);
 
@@ -894,7 +1302,8 @@ void Knob::showTextEntry()
         if (apply)
         {
             const auto text = textEntry->getText();
-            setNormalisedAsGesture (param.getValueForText (text));
+            if (textEntryForRim) setRimAsGesture (rimParam->getValueForText (text));
+            else setNormalisedAsGesture (param.getValueForText (text));
         }
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<Knob> (this)]
         {

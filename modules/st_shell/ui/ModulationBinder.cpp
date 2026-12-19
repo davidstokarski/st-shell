@@ -21,6 +21,12 @@ ModulationBinder::~ModulationBinder()
 
     for (auto& b : bindings)
         unbind (b);
+    for (auto& z : zoneBindings)
+        if (z.component != nullptr)
+        {
+            z.zones->setModulationZoneBinding (z.zone, {});
+            z.zones->setModulationZoneHint (z.zone, false, {});
+        }
 }
 
 void ModulationBinder::attachPanel (ModulationPanel* p)
@@ -60,6 +66,8 @@ void ModulationBinder::refresh()
 {
     bindings.erase (std::remove_if (bindings.begin(), bindings.end(), [] (const Binding& b) { return b.knob == nullptr; }),
                     bindings.end());
+    zoneBindings.erase (std::remove_if (zoneBindings.begin(), zoneBindings.end(), [] (const ZoneBinding& z) { return z.component == nullptr; }),
+                        zoneBindings.end());
 
     if (root == nullptr)
         return;
@@ -82,6 +90,16 @@ void ModulationBinder::refresh()
                 bind (*knob, id);
         }
 
+        if (auto* zones = dynamic_cast<ModulationZones*> (c))
+            for (int i = 0; i < zones->getNumModulationZones(); ++i)
+            {
+                const bool known = std::any_of (zoneBindings.begin(), zoneBindings.end(),
+                                                [c, i] (const ZoneBinding& z) { return z.component == c && z.zone == i; });
+                auto* p = zones->getModulationZoneParameter (i);
+                if (! known && p != nullptr && matrix.isTarget (p->getParameterID()))
+                    bindZone (*c, *zones, i, p->getParameterID());
+            }
+
         for (auto* child : c->getChildren())
             stack.push_back (child);
     }
@@ -97,11 +115,7 @@ void ModulationBinder::bind (Knob& knob, const juce::String& id)
     knob.setModulationSource ([m = &matrix, k = &knob, id] { return m->getDisplay (id, k->getNormalised()); });
     knob.onModulationDropped = [this, id] (int src) { createRouting (src, id); };
     knob.onModulationDepthBegin = [this] { matrix.beginUndoTransaction ("Modulation depth"); };
-    knob.onModulationDepthDrag = [this, id] (float d)
-    {
-        for (auto& r : matrix.getRoutingsForTarget (id))
-            matrix.setRoutingDepth (r.source, id, juce::jlimit (-1.0f, 1.0f, r.depth + d));
-    };
+    knob.onModulationDepthDrag = [this, id] (float d) { changeDepth (id, d); };
     knob.onModulationDepthEnd = nullptr;
     knob.extendContextMenu = [this, prev = b.previousMenu, id] (juce::PopupMenu& menu)
     {
@@ -113,6 +127,25 @@ void ModulationBinder::bind (Knob& knob, const juce::String& id)
         knob.setModulationDropHint (true, colourFor (dragSource));
 
     bindings.push_back (std::move (b));
+}
+
+void ModulationBinder::changeDepth (const juce::String& id, float d)
+{
+    for (auto& r : matrix.getRoutingsForTarget (id))
+        matrix.setRoutingDepth (r.source, id, juce::jlimit (-1.0f, 1.0f, r.depth + d));
+}
+
+void ModulationBinder::bindZone (juce::Component& c, ModulationZones& zones, int zone, const juce::String& id)
+{
+    ModulationZones::Binding b;
+    b.display = [m = &matrix, id] (float base) { return m->getDisplay (id, base); };
+    b.dropped = [this, id] (int src) { createRouting (src, id); };
+    b.depthBegin = [this] { matrix.beginUndoTransaction ("Modulation depth"); };
+    b.depthDrag = [this, id] (float d) { changeDepth (id, d); };
+    b.addMenuItems = [this, id] (juce::PopupMenu& menu) { addMenuItems (menu, id); };
+    zones.setModulationZoneBinding (zone, std::move (b));
+    if (dragSource >= 0) zones.setModulationZoneHint (zone, true, colourFor (dragSource));
+    zoneBindings.push_back ({ &c, &zones, zone });
 }
 
 void ModulationBinder::unbind (Binding& b)
@@ -154,6 +187,9 @@ void ModulationBinder::setDragSource (int i)
     for (auto& b : bindings)
         if (auto* k = b.knob.getComponent())
             k->setModulationDropHint (i >= 0, c);
+    for (auto& z : zoneBindings)
+        if (z.component != nullptr)
+            z.zones->setModulationZoneHint (z.zone, i >= 0, c);
 }
 
 void ModulationBinder::addMenuItems (juce::PopupMenu& menu, const juce::String& paramId)
@@ -169,7 +205,7 @@ void ModulationBinder::addMenuItems (juce::PopupMenu& menu, const juce::String& 
 
     for (auto& r : routings)
     {
-        const auto label = "Remove " + matrix.getSourceName (r.source) + "  ("
+        const auto label = "Remove " + modulation_detail::displayName (matrix.getSourceName (r.source)) + "  ("
                          + params::formatPercent (r.depth * 100.0f, true) + (r.enabled ? ")" : ", off)");
         juce::PopupMenu::Item item (label);
         item.colour = colourOf (r.source);
@@ -187,7 +223,7 @@ void ModulationBinder::addMenuItems (juce::PopupMenu& menu, const juce::String& 
         const auto s = matrix.getSourceId (i);
         const bool routed = std::any_of (routings.begin(), routings.end(), [s] (const mod::Routing& r) { return r.source == s; });
 
-        juce::PopupMenu::Item item (matrix.getSourceName (s));
+        juce::PopupMenu::Item item (modulation_detail::displayName (matrix.getSourceName (s)));
         item.colour = colourOf (s);
         item.isTicked = routed;
         item.isEnabled = ! routed && ! full;

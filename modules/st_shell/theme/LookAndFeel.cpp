@@ -217,6 +217,20 @@ namespace icons
                 p.startNewSubPath (12.0f, 12.5f); p.lineTo (18.0f, 4.5f);
                 break;
 
+            case Icon::sliders:   // two fader rows (settings)
+                p.startNewSubPath (3.5f, 8.0f);   p.lineTo (12.5f, 8.0f);
+                p.startNewSubPath (15.5f, 5.0f);  p.lineTo (15.5f, 11.0f);
+                p.startNewSubPath (15.5f, 8.0f);  p.lineTo (20.5f, 8.0f);
+                p.startNewSubPath (3.5f, 16.0f);  p.lineTo (8.5f, 16.0f);
+                p.startNewSubPath (8.5f, 13.0f);  p.lineTo (8.5f, 19.0f);
+                p.startNewSubPath (11.5f, 16.0f); p.lineTo (20.5f, 16.0f);
+                break;
+
+            case Icon::rows:   // two stacked rows (the multiview in the silk style)
+                p.addRectangle (4.0f, 4.6f, 16.0f, 5.6f);
+                p.addRectangle (4.0f, 13.8f, 16.0f, 5.6f);
+                break;
+
             case Icon::headphones:
                 p.startNewSubPath (5.0f, 15.0f); p.lineTo (5.0f, 12.0f);
                 p.cubicTo (5.0f, 3.0f, 19.0f, 3.0f, 19.0f, 12.0f); p.lineTo (19.0f, 15.0f);
@@ -447,6 +461,17 @@ namespace paint
 
     void connectorDot (juce::Graphics& g, juce::Point<float> c, float r, juce::Colour col, bool hover)
     {
+        if (Theme::get().isSilk())
+        {
+            auto circle = [c] (float rad) { return juce::Rectangle<float> (rad * 2.0f, rad * 2.0f).withCentre (c); };
+            g.setColour (Theme::get().silkFace);
+            g.fillEllipse (circle (r * 1.17f));
+            if (hover) { g.setColour (col.withAlpha (0.22f)); g.fillEllipse (circle (r * 1.35f)); }
+            g.setColour (col);
+            g.drawEllipse (circle (r * 0.81f), r * 0.213f);
+            g.fillEllipse (circle (r * 0.34f));
+            return;
+        }
         g.setColour (col.withAlpha (hover ? 0.35f : 0.18f));
         g.fillEllipse (juce::Rectangle<float> (r * 2.8f, r * 2.8f).withCentre (c));
         g.setColour (juce::Colour (0xff141015));
@@ -454,6 +479,59 @@ namespace paint
         g.setColour (col);
         g.drawEllipse (juce::Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (c).reduced (0.6f), juce::jmax (1.2f, r * 0.28f));
         g.fillEllipse (juce::Rectangle<float> (r * 0.85f, r * 0.85f).withCentre (c));
+    }
+
+    void liftedTab (juce::Graphics& g, juce::Rectangle<float> r, float radius, bool hover, juce::Colour tint)
+    {
+        const auto& t = Theme::get();
+        radius = juce::jmin (radius, r.getHeight() * 0.5f);
+        auto fill = t.bg3;
+        if (! tint.isTransparent()) fill = tint.interpolatedWith (t.silkFace, 0.72f);
+        if (hover) fill = fill.interpolatedWith (juce::Colours::white, 0.06f);
+        g.setColour (fill.withAlpha (0.96f));
+        g.fillRoundedRectangle (r, radius);
+        g.setColour (tint.isTransparent() ? juce::Colours::white.withAlpha (hover ? 0.2f : 0.13f) : tint.withAlpha (hover ? 0.7f : 0.5f));
+        g.drawRoundedRectangle (r.reduced (0.5f), radius - 0.5f, 1.0f);
+    }
+
+    void menuArrow (juce::Graphics& g, juce::Point<float> c, juce::Colour col, float width)
+    {
+        const float w = width * 0.5f;
+        juce::Path p;
+        p.addTriangle (c.x - w, c.y - w * 0.58f, c.x + w, c.y - w * 0.58f, c.x, c.y + w * 0.64f);
+        g.setColour (col);
+        g.fillPath (p);
+    }
+
+    void smokedPanel (juce::Graphics& g, juce::Rectangle<float> r, float radius)
+    {
+        const auto& t = Theme::get();
+        softShadow (g, r, radius, 16.0f, 0.6f);
+        g.setGradientFill (juce::ColourGradient (t.silkFaceTop.interpolatedWith (t.silkFace, 0.45f).withAlpha (0.994f), 0.0f, r.getY(),
+                                                 t.silkFace.withAlpha (0.994f), 0.0f, r.getY() + juce::jmin (160.0f, r.getHeight()), false));
+        g.fillRoundedRectangle (r, radius);
+        juce::ColourGradient edge (juce::Colours::white.withAlpha (0.26f), 0.0f, r.getY(), juce::Colours::white.withAlpha (0.11f), 0.0f, r.getBottom(), false);
+        edge.addColour (0.3, juce::Colours::white.withAlpha (0.1f));
+        g.setGradientFill (edge);
+        g.drawRoundedRectangle (r.reduced (0.45f), radius - 0.45f, 0.9f);
+    }
+
+    void silkCap (juce::Graphics& g, juce::Rectangle<float> r, bool hover)
+    {
+        const auto& t = Theme::get();
+        const float rad = r.getHeight() * 0.5f;
+        for (int i = 3; i >= 1; --i)
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.13f));
+            g.fillRoundedRectangle (r.expanded ((float) i).translated (0.0f, 1.6f), rad + (float) i);
+        }
+        g.setColour (hover ? t.silkCap.brighter (0.15f) : t.silkCap);
+        g.fillRoundedRectangle (r, rad);
+        g.setColour (juce::Colours::white.withAlpha (hover ? 0.42f : 0.28f));
+        g.drawRoundedRectangle (r.reduced (0.4f), rad - 0.4f, 0.8f);
+        const float w = juce::jmax (4.0f, r.getWidth() * 0.36f);
+        g.setColour (t.text);
+        g.fillRoundedRectangle (juce::Rectangle<float> (w, 1.3f).withCentre (r.getCentre()), 0.65f);
     }
 
     void lightTrail (juce::Graphics& g, const juce::Path& p, juce::Colour col, float width)
@@ -496,7 +574,7 @@ namespace paint
     {
         g.setColour (c);
         g.setFont (fonts::caption (height));
-        g.drawText (s.toUpperCase(), r, j, false);
+        g.drawText (fonts::captionText (s), r, j, false);
     }
 }
 

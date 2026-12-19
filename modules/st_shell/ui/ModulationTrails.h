@@ -54,7 +54,7 @@ private:
     mod::ModMatrix& matrix;
     juce::Component::SafePointer<ModulationStrip> strip;
     juce::Component::SafePointer<juce::Component> root;
-    struct KnobRef { juce::Component::SafePointer<Knob> knob; juce::String paramId; };
+    struct KnobRef { juce::Component::SafePointer<juce::Component> component; Knob* knob; ModulationZones* zones; int zone; juce::String paramId; };
     std::vector<KnobRef> knobs;
     std::vector<std::unique_ptr<Glow>> glows;
     std::unique_ptr<FrameClock> clock;

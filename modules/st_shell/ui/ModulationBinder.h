@@ -11,6 +11,8 @@ class ModulationStrip;
     - draws modulation rings (Knob::setModulationSource -> ModMatrix::getDisplay),
     - accepts modulation-source drops (from a ModulationStrip connector/tile or a ModulationPanel tab),
     - adds a "Modulation" section to the knob's right-click menu (remove / add routings).
+    Controls that implement st::ModulationZones (the ring of a dial knob, the points of an st::ToneCurve) get the
+    same for every zone, under the zone's own parameter.
 
     Create it in the editor after the knobs exist; it rescans the hierarchy twice a second
     (or call refresh() after building UI dynamically). Knobs inside a ModulationPanel, ModulationStrip
@@ -45,17 +47,27 @@ private:
         std::function<void (juce::PopupMenu&)> previousMenu;
     };
 
+    struct ZoneBinding
+    {
+        juce::Component::SafePointer<juce::Component> component;
+        ModulationZones* zones = nullptr;      // valid while `component` is
+        int zone = 0;
+    };
+
     mod::ModMatrix& matrix;
     juce::Component::SafePointer<juce::Component> root;
     juce::Component::SafePointer<ModulationPanel> panel;
     juce::Component::SafePointer<ModulationStrip> strip;
     std::vector<Binding> bindings;
+    std::vector<ZoneBinding> zoneBindings;
     std::shared_ptr<bool> alive = std::make_shared<bool> (true);
     int dragSource = -1;
     bool autoRefresh = true;
 
     void bind (Knob&, const juce::String& paramId);
     void unbind (Binding&);
+    void bindZone (juce::Component&, ModulationZones&, int zone, const juce::String& paramId);
+    void changeDepth (const juce::String& paramId, float delta);
     void createRouting (int sourceIndex, const juce::String& paramId);
     void setDragSource (int sourceIndex);
     juce::Colour colourFor (int sourceIndex) const;

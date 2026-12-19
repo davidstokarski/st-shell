@@ -195,7 +195,15 @@ public:
     {
         const auto& t = Theme::get();
         auto r = getLocalBounds().toFloat();
-        paint::well (g, r, t.radius);
+        if (t.isSilk())
+        {
+            g.setColour (t.silkWell.withAlpha (0.8f));
+            g.fillRoundedRectangle (r, 9.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.07f));
+            g.drawRoundedRectangle (r.reduced (0.5f), 8.5f, 0.9f);
+        }
+        else
+            paint::well (g, r, t.radius);
 
         auto plot = r.reduced (10.0f, 9.0f).withTrimmedTop (9.0f);
         const bool isLfo = id.kind == mod::SourceKind::lfo;
@@ -272,7 +280,16 @@ public:
             g.fillPath (fill);
         }
 
-        paint::glowStroke (g, curve, colour, 1.6f, 4.0f);
+        if (t.isSilk())
+        {
+            g.setColour (colour.withAlpha (0.18f));
+            for (int k = 1; k < 4; ++k)
+                g.strokePath (curve, juce::PathStrokeType (0.8f), juce::AffineTransform::scale (1.0f, (float) k * 0.25f, 0.0f, baseY));
+            g.setColour (colour);
+            g.strokePath (curve, juce::PathStrokeType (1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        else
+            paint::glowStroke (g, curve, colour, 1.6f, 4.0f);
 
         // playhead
         if (isLfo && ! mod::isRandomShape (shape))
@@ -319,8 +336,8 @@ public:
           phase (sourceParam (m, id, mod::ids::phase), m.getUndoManager(), "Phase"),
           division (sourceParam (m, id, mod::ids::division), m.getUndoManager()),
           shape (sourceParam (m, id, mod::ids::shape), m.getUndoManager()),
-          sync (sourceParam (m, id, mod::ids::sync), m.getUndoManager(), "SYNC", c),
-          unipolar (sourceParam (m, id, mod::ids::unipolar), m.getUndoManager(), "UNI", c)
+          sync (sourceParam (m, id, mod::ids::sync), m.getUndoManager(), Theme::get().isSilk() ? "Sync" : "SYNC", c),
+          unipolar (sourceParam (m, id, mod::ids::unipolar), m.getUndoManager(), Theme::get().isSilk() ? "Uni" : "UNI", c)
     {
         for (auto* k : { &rate, &phase })
         {
@@ -455,7 +472,7 @@ class MacroEditor : public SourceEditor
 public:
     MacroEditor (mod::ModMatrix& m, int flat, juce::Colour c)
         : id (m.getSourceId (flat)), colour (c),
-          knob (sourceParam (m, id, ""), m.getUndoManager(), m.getSourceName (id))
+          knob (sourceParam (m, id, ""), m.getUndoManager(), displayName (m.getSourceName (id)))
     {
         knob.setSize (Knob::Size::large);
         knob.setColour (c);
@@ -516,6 +533,23 @@ public:
         auto textArea = r.removeFromRight (40.0f);
         auto track = r.withSizeKeepingCentre (r.getWidth(), 14.0f).reduced (1.0f, 0.0f);
         const auto c = active ? colour : t.textFaint;
+
+        if (t.isSilk())
+        {
+            // a thin line from the middle with a slim cap
+            const float mid = track.getCentreX(), px = mid + value * (track.getWidth() - 18.0f) * 0.5f, cy = track.getCentreY();
+            g.setColour (t.silkWell);
+            g.fillRoundedRectangle (track.withSizeKeepingCentre (track.getWidth(), 3.2f), 1.6f);
+            g.setColour (juce::Colours::white.withAlpha (0.22f));
+            g.fillRect (mid - 0.4f, cy - 4.5f, 0.8f, 9.0f);
+            g.setColour (c.withAlpha (0.9f));
+            g.fillRoundedRectangle (juce::Rectangle<float>::leftTopRightBottom (juce::jmin (mid, px), cy - 1.2f, juce::jmax (mid, px), cy + 1.2f), 1.2f);
+            paint::silkCap (g, juce::Rectangle<float> (16.0f, 7.4f).withCentre ({ px, cy }), isMouseOver() || dragging);
+            g.setColour (active ? t.text : t.textDim);
+            g.setFont (fonts::semibold (11.5f));
+            g.drawText (params::formatPercent (value * 100.0f, true), textArea, juce::Justification::centredRight, false);
+            return;
+        }
 
         g.setColour (isMouseOver() || dragging ? t.bg4 : t.bg1);
         g.fillRoundedRectangle (track, 4.0f);
@@ -632,7 +666,7 @@ public:
         auto r = getLocalBounds().reduced (4, 0);
         removeButton.setBounds (r.removeFromRight (20).withSizeKeepingCentre (20, 20));
         r.removeFromRight (4);
-        slider.setBounds (r.removeFromRight (juce::jlimit (90, 170, r.getWidth() / 2 + 10)));
+        slider.setBounds (r.removeFromRight (juce::jlimit (90, 170, r.getWidth() / 2 + (Theme::get().isSilk() ? -10 : 10))));
         nameArea = r;
     }
 

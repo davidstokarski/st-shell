@@ -1,6 +1,8 @@
 #include "Knob.cpp"
 #include "FrequencyScale.cpp"
 #include "Controls.cpp"
+#include "ToneCurve.cpp"
+#include "FrostPane.cpp"
 #include "Meters.cpp"
 #include "LevelHistoryView.cpp"
 #include "UndoHistory.cpp"

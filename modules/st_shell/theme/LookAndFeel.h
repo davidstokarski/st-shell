@@ -12,7 +12,7 @@ namespace icons
         undo, redo, gear, power, copy, plus, close, save, folder,
         menu, dice, link, solo, mute, info, resize, swap, star, trash,
         pencil, headphones, scissors, stereoLink, bars, chevronsRight, chevronsLeft, sidechain, gears, tilt, multiview, lock, unlock,
-        piano, dynamics, split
+        piano, dynamics, split, sliders, rows
     };
 
     juce::Path path (Icon);   // stroke path in a 24x24 box
@@ -49,7 +49,17 @@ namespace paint
     /** Footer tray: dark bar with rounded upper corners and a faded edge light. */
     void tray (juce::Graphics&, juce::Rectangle<float> bounds, float cornerRadius = 18.0f);
 
-    /** Draw text with ST caption style (uppercase, tracked). */
+    // ---- silk style (Theme::Style::silk)
+    /** A softly lifted tab: menus and small buttons on smoked glass. With a tint it is lit in that colour (on). */
+    void liftedTab (juce::Graphics&, juce::Rectangle<float>, float radius, bool hover, juce::Colour tint = {});
+    /** Small filled triangle pointing down (opens a menu). */
+    void menuArrow (juce::Graphics&, juce::Point<float> centre, juce::Colour, float width = 6.4f);
+    /** Floating panel of the silk style (popovers): soft shadow, almost opaque smoked fill, an edge lit from above. */
+    void smokedPanel (juce::Graphics&, juce::Rectangle<float>, float radius);
+    /** Slim dark fader cap with a light dash. */
+    void silkCap (juce::Graphics&, juce::Rectangle<float>, bool hover);
+
+    /** Draw text with ST caption style (uppercase, tracked; as written in the silk style). */
     void caption (juce::Graphics&, const juce::String&, juce::Rectangle<float>, juce::Colour, juce::Justification = juce::Justification::centred, float height = 10.5f);
 }
 

@@ -9,7 +9,7 @@ Everything here is in namespace `st` unless noted. Paths are relative to `module
 | `EditorBase (proc, w, h)` | Scaled, resizable editor with cached backdrop, `header`, tooltips, Cmd-Z/Cmd-Shift-Z. Override `layout (body)`; call `relayout()` at the end of your constructor. |
 | `HeaderBar` | Logo tab + text buttons (undo/redo, A/B, Copy, presets, Save, settings). `setProductName`, `setLogoColour` (default: the theme's accents; ST EQ uses white), `extendSettingsMenu`. |
 | `TextPrompt::show (parent, title, text, ok, callback)` | In-window text prompt (preset save); avoids native dialogs in hosts. |
-| `Popover` | Base for floating panels: shadow margin, title + subtitle, × and Esc, click-through margin. Override `layoutContent (contentBounds)` / `paintContent (g)`; use `getHeaderBounds()` for header controls; size with `Popover::totalSize (w, h)`. |
+| `Popover` | Base for floating panels: shadow margin, title + subtitle, × and Esc, click-through margin. `setTint (colour)` puts a small dot of that colour before the title (silk style: the band it belongs to). Override `layoutContent (contentBounds)` / `paintContent (g)`; use `getHeaderBounds()` for header controls; size with `Popover::totalSize (w, h)`. |
 | `Animated` | `setTarget`, `tick (dt, speed)` → true while moving. Use for every visual transition. |
 | `FrameClock (component, onFrame)` | vblank-driven callback at the display's refresh rate (≤60 fps when the shared "Cap Frame Rate" setting, `userSettings::isFrameRateCapped`, is on), timer fallback offscreen; `getDisplayRate()`. One per editor is usually enough. |
 | `UndoHistoryList` | The header's undo history: rest the pointer on Undo / Redo (or `HeaderBar::showUndoHistory()`) for the recent edits, newest first, undone ones dimmed; click a row to jump there. Rows are transaction names: `ParameterControl` names every edit "Parameter  value"; name your own with `beginNewTransaction (name)` / `setCurrentTransactionName`. |
@@ -22,12 +22,15 @@ Everything here is in namespace `st` unless noted. Paths are relative to `module
 | `Knob (param, undo, label)` | `setSize (large/medium/small/mini)`, `setLook (classic/ringed/arc)`, `setColour`, `setBipolar`, `setRimParameter (param, label)` (rim becomes a second control), `valueToText`. Modulation via `ModulationBinder`. |
 | `Knob` arc look | `Look::arc`: dark disc with a value arc in the knob colour on the disc face (Pro-style band controls, ST EQ; colour = band colour). `setRecessed (true)` puts it in a dark well; the gap is the rim zone, where `RimStyle::range` draws a thick red span and live activity in yellow. Use `Size::mini` and draw captions yourself when they must overlap the well (ST EQ `BandIsland`). |
 | `Knob` glass look | `Look::glass`: a quiet dark face with a thin open outline and the value arc just inside it; no pointer and no hover ring. With `setRecessed (true)` the rim (`RimStyle::range`) is a band in the knob's colour with a white marker at its end, the only white on the knob. Same geometry as `arc`. ST EQ `BandIsland`. |
+| `Knob` dial look | `Look::dial` + `setRimParameter (param, label)`: two full controls in one. The middle edits the main parameter, the ring the rim parameter, the arcs outside their modulation depth (outermost = middle, inside it = ring). Drag, fine drag, wheel, reset, typed value, right-click menu, undo name and modulation drops all act on the part under the pointer, and the halves of the caption "Middle / Ring" count as those parts. `RimStyle::ticks` (57 ticks lit up to one white mark) or `::mark` (plain track, white mark, L / R letters). `setRimCentreValue (0.0f)` puts a value straight up (drawing only, the range is untouched), `setCentreReadout (true)` writes the number on the face and shows the ring's value with its name while the ring is in use, `setDialSize` / `setCaptionOverlap` fine-tune the layout. ST Sat: Drive / Gain and Spread / Pan. |
+| `ToneCurve (points, undo, caption)` | `ui/ToneCurve.h`: a few bipolar parameters as rings on one monotone curve with a soft fill to the zero line. Every ring is a complete parameter control (drag, fine drag, wheel, reset, typed value, host menu, tooltip, modulation); anywhere in its column grabs it and the caption shows its name and value. ST Sat's four tone bands. |
+| `FrostPane (behind, paintBackdrop)` | `ui/FrostPane.h`: smoked frosted glass to lay controls on. Put it between a live display and the controls, place it with `setGlassBounds`. It paints `behind` at a quarter of the resolution and blurs that; tint, edge and shadow are cached. The pixel scale reported while it does is the window's, so images `behind` keeps for that scale are reused. |
 | `Knob` gestures | Default: double-click resets, Cmd-click types a value, Alt-click resets. `Knob::setDoubleClickEntersValue (true)` (once, e.g. in the processor constructor) switches the whole plugin to Pro-style: double-click types, Cmd-click resets (ST EQ). Typed values go through the parameter's parser: `params::parseHz` accepts `1.5k` and note names (`A4`, `C#3+13`), `params::parseDb` (used by `dbAttributes`) accepts `-inf` and amplitude ratios (`2x` = +6 dB, `50%` = -6 dB). |
 | `Knob` rim styles | `setRimStyle (RimStyle::spread)` (default: L/R markers, stereo spread / pan) or `RimStyle::range`: the rim value is an offset in the main parameter's units (dynamic EQ range), drawn as a span from the value; `setRimActivitySource (fn)` adds live activity (e.g. current dynamic gain) in the warning colour. |
 | `Fader` | Vertical slot + pill cap; centre detent for bipolar params. |
 | `ToggleChip` | Bool param. Styles: default chip, `setGreyStyle` (bar buttons), `setFlatStyle` (footer text + indicator light), icon or text, `setInverted`. |
 | `Segmented` | Choice param as pills (`PRE/POST`, reverb types...). |
-| `Dropdown` | Choice param. `setGreyStyle`, `setFlatStyle` + `setCaption` (footer), `setShowArrows`, `buildMenu` for categorised menus (uses `showMenu`). |
+| `Dropdown` | Choice param. `setGreyStyle`, `setFlatStyle` + `setCaption` (footer), `setShowArrows`, `setGlyph` (silk style: a small drawing before the text), `buildMenu` for categorised menus (uses `showMenu`). |
 | `NumberBox` | Drag-to-edit value; `setFlatStyle` for footer "In 0.0 dB". |
 | `FlatButton` | Text-only button; `setDimmedText (prefix, suffix)`, `setDropdownArrow`. Use `•••` text for popover openers. |
 | `FrequencyScale (frequency, q, undo)` | `ui/FrequencyScale.h`: the adaptive ruler along the arched top of a floating band panel (ST EQ). One ruler, three views that ease into each other: range and Q (at rest, or while Q / gain / dynamics change), fine (small moves) and spectrum (sweeping, constant scrolling), plus notes on top of any of them. Call `setArch` in `resized`, `advance (dt)` every frame and `getSpectrum` for the live spectrum; report edits made elsewhere with `frequencyMoved (px)` (0 = held still) and `edited (Edit)`. `setPreference` pins one view, `setNotes` snaps to semitones, `setSettleOnPeaks`, `setListening`. Automation never switches the view. |
@@ -55,11 +58,15 @@ readers — e.g. another instance's editor — can analyse it; `SpectrumAnalyzer
 `ModulationStrip` (tiles + connectors + "+", popover editors), `ModulationBinder` (attach knobs: rings, drop targets,
 depth drag, context menu), `ModulationTrails` (glow overlay), `ModulationPanel` (older tabbed panel; prefer the strip).
 
+A control that edits more than one parameter implements `ModulationZones` (`ui/ModulationZones.h`): one zone per extra
+parameter. The binder and the trails treat each zone like a knob of its own, so a target never loses its display, drops,
+depth drag or menu because it moved onto a ring or a curve. `Knob` (dial ring) and `ToneCurve` (every point) do this.
+
 ## Painting helpers — `theme/LookAndFeel.h` (`st::paint::`)
 
 `knobDisc`, `pillHandle`, `greyButton`, `connectorDot`, `lightTrail`, `fadedLine`, `tray`, `glass`, `panel`, `well`,
-`softShadow`, `glowStroke`, `caption`. Icons: `st::icons::draw (g, Icon::..., area, colour)` — includes `pencil`,
-`headphones`, `scissors`, `stereoLink`, `bars`, `chevronsRight`, `chevronsLeft`, `sidechain`, `lock`, `unlock`, `piano`, `dynamics`, `split`. Theme token `curve`: the main response curve of
+`softShadow`, `glowStroke`, `caption`; silk style: `liftedTab`, `menuArrow`, `silkCap`, `smokedPanel`. Icons: `st::icons::draw (g, Icon::..., area, colour)` — includes `pencil`,
+`headphones`, `scissors`, `stereoLink`, `bars`, `chevronsRight`, `chevronsLeft`, `sidechain`, `lock`, `unlock`, `piano`, `dynamics`, `split`, `sliders`, `rows`. Theme token `curve`: the main response curve of
 filter / EQ displays.
 
 ## DSP — `dsp/` (`st::dsp::`)

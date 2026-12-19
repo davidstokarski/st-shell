@@ -38,9 +38,19 @@ A new plugin may change `accent`/`accent2` (and `displayTop`/`displayGlow`) for 
 at startup. The red display haze is ST Sat's identity: ST EQ sets a neutral graphite display and neutral
 surfaces (`bg0..bg4`, `glassPanel`, `spectrum`) in its processor constructor. Everything else stays shared.
 
+### Silk style
+
+`Theme::get().style = Theme::Style::silk` (opt-in, set once next to the colours; ST Sat `Source/ui/Look.cpp`) switches
+every shared control to the quieter language: smoked glass panels, softly lifted tabs with small triangles, knobs as dark
+discs with an open outline and a value arc, sentence-case captions, plain modulation tiles with thin trails. No red:
+controls take the colour of the band they belong to, white is kept for values and their marks. Its inks and faces are the
+`silk...` tokens. The default `classic` style is unchanged, so a shared control that gains a silk drawing must keep the
+classic one. Section 4 describes the classic look.
+
 ## 3. Type
 
-Inter (embedded). `st::fonts::caption()` for control captions: uppercase, semibold, tracked, ~11 px.
+Inter (embedded). `st::fonts::caption()` for control captions: uppercase, semibold, tracked, ~11 px (silk style: as
+written, semibold; pass the text through `fonts::captionText`).
 Values and names: `fonts::medium` 11–14 px. Never use the system font directly.
 
 ## 4. Controls — the specific look

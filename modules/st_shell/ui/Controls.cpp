@@ -1,6 +1,10 @@
 namespace st
 {
 
+// Silk style: footer text sizes
+static juce::Font flatCaptionFont() { return Theme::get().isSilk() ? fonts::medium (14.0f) : fonts::medium (13.5f); }
+static juce::Font flatValueFont()   { return Theme::get().isSilk() ? fonts::semibold (14.0f) : fonts::medium (13.5f); }
+
 //==============================================================================
 ToggleChip::ToggleChip (juce::RangedAudioParameter& p, juce::UndoManager* um, const juce::String& t, juce::Colour on)
     : ParameterControl (p, um), text (t), onColour (on.isTransparent() ? Theme::get().accent : on)
@@ -16,6 +20,20 @@ void ToggleChip::paint (juce::Graphics& g)
     const bool over = isMouseOver();
     const float rad = juce::jmin (r.getHeight() * 0.5f, t.radius);
 
+    if (flat && t.isSilk())
+    {
+        // a small light in front of the text
+        g.setFont (flatValueFont());
+        const float tw = fonts::stringWidth (g.getCurrentFont(), text);
+        auto area = r.withSizeKeepingCentre (tw + 13.0f, r.getHeight());
+        const auto dot = juce::Rectangle<float> (4.8f, 4.8f).withCentre ({ area.getX() + 2.4f, area.getCentreY() + 0.5f });
+        if (on) { g.setColour (t.text); g.fillEllipse (dot); }
+        else    { g.setColour (t.textFaint); g.drawEllipse (dot.reduced (0.5f), 1.0f); }
+        g.setColour (on || over ? t.text : t.textFaint);
+        g.drawText (text, area.withTrimmedLeft (13.0f).withRight (area.getRight() + 2.0f), juce::Justification::centredLeft, false);
+        return;
+    }
+
     if (flat)
     {
         g.setFont (fonts::medium (13.5f));
@@ -30,6 +48,22 @@ void ToggleChip::paint (juce::Graphics& g)
         }
         g.setColour (over ? t.text : t.text.withAlpha (on ? 0.92f : 0.6f));
         g.drawText (text, area, juce::Justification::centred, false);
+        return;
+    }
+
+    if (t.isSilk())
+    {
+        const auto c = onColour.isTransparent() ? t.accent : onColour;
+        paint::liftedTab (g, r, 6.4f, over, on ? c : juce::Colour());
+        const auto fg = on ? c.interpolatedWith (juce::Colours::white, 0.2f) : (over ? t.text : t.silkInkQuiet);
+        if (icon.has_value() && text.isEmpty())
+            icons::draw (g, *icon, r.withSizeKeepingCentre (14.0f, 14.0f), fg, 1.6f);
+        else
+        {
+            g.setColour (fg);
+            g.setFont (fonts::bold (juce::jlimit (10.5f, 12.8f, r.getHeight() * 0.58f)));
+            g.drawText (text, r, juce::Justification::centred, false);
+        }
         return;
     }
 
@@ -121,9 +155,9 @@ void Segmented::paint (juce::Graphics& g)
 {
     const auto& t = Theme::get();
     auto r = getLocalBounds().toFloat().reduced (0.5f);
-    const float rad = juce::jmin (r.getHeight() * 0.5f, t.radius);
+    const float rad = juce::jmin (r.getHeight() * 0.5f, t.isSilk() ? 7.0f : t.radius);
 
-    g.setColour (t.bg1);
+    g.setColour (t.isSilk() ? t.silkWell.withAlpha (0.8f) : t.bg1);
     g.fillRoundedRectangle (r, rad);
     g.setColour (t.stroke);
     g.drawRoundedRectangle (r, rad, 1.0f);
@@ -139,10 +173,15 @@ void Segmented::paint (juce::Graphics& g)
         if (i == sel)
         {
             auto pill = seg.reduced (2.0f);
-            g.setColour (t.bg4);
-            g.fillRoundedRectangle (pill, rad - 2.0f);
-            g.setColour (accent.withAlpha (0.55f));
-            g.drawRoundedRectangle (pill, rad - 2.0f, 1.0f);
+            if (t.isSilk())
+                paint::liftedTab (g, pill, rad - 2.0f, false, accent);
+            else
+            {
+                g.setColour (t.bg4);
+                g.fillRoundedRectangle (pill, rad - 2.0f);
+                g.setColour (accent.withAlpha (0.55f));
+                g.drawRoundedRectangle (pill, rad - 2.0f, 1.0f);
+            }
         }
 
         g.setColour (i == sel ? t.text : (i == hoverIndex ? t.text.withAlpha (0.8f) : t.textDim));
@@ -204,20 +243,47 @@ void Dropdown::paint (juce::Graphics& g)
 
     if (flat)
     {
-        g.setFont (fonts::medium (13.5f));
+        g.setFont (flatCaptionFont());
         const auto value = param.getCurrentValueAsText();
         const float wc = caption.isNotEmpty() ? fonts::stringWidth (g.getCurrentFont(), caption + "  ") : 0.0f;
-        const float wv = fonts::stringWidth (g.getCurrentFont(), value);
+        const float wv = fonts::stringWidth (flatValueFont(), value) + (t.isSilk() ? 1.0f : 0.0f);
         auto area = r.withSizeKeepingCentre (wc + wv + 16.0f, r.getHeight());
         g.setColour (t.textFaint.brighter (over ? 0.3f : 0.0f));
         g.drawText (caption, area.removeFromLeft (wc), juce::Justification::centredLeft, false);
-        g.setColour (over ? t.text : t.text.withAlpha (0.85f));
+        g.setFont (flatValueFont());
+        g.setColour (over || t.isSilk() ? t.text : t.text.withAlpha (0.85f));
         g.drawText (value, area.removeFromLeft (wv), juce::Justification::centredLeft, false);
+        if (t.isSilk()) { paint::menuArrow (g, area.getCentre().translated (1.5f, 0.5f), over ? t.text : t.textDim, 7.6f); return; }
         juce::Path tri;
         const auto c = area.getCentre().translated (2.0f, 0.0f);
         tri.addTriangle (c.x - 4.0f, c.y - 2.0f, c.x + 4.0f, c.y - 2.0f, c.x, c.y + 3.0f);
         g.setColour (t.textDim);
         g.fillPath (tri);
+        return;
+    }
+
+    if (t.isSilk() && ! arrows)
+    {
+        // a softly lifted tab: [glyph] text ... triangle
+        paint::liftedTab (g, r, 6.4f, over && isEnabled());
+        auto c = r.withTrimmedLeft (9.0f).withTrimmedRight (7.0f);
+        const auto tri = c.removeFromRight (6.4f);
+        c.removeFromRight (2.0f);
+        paint::menuArrow (g, tri.getCentre().translated (0.0f, 0.3f), over ? t.text : t.textDim, 6.4f);
+        if (glyph)
+        {
+            glyph (g, c.removeFromLeft (14.0f), accent);
+            c.removeFromLeft (4.0f);
+        }
+        if (caption.isNotEmpty())
+        {
+            g.setFont (fonts::medium (juce::jmin (12.6f, r.getHeight() * 0.56f)));
+            g.setColour (t.textFaint);
+            g.drawText (caption, c.removeFromLeft (fonts::stringWidth (g.getCurrentFont(), caption) + 7.0f), juce::Justification::centredLeft, false);
+        }
+        g.setFont (fonts::semibold (juce::jmin (12.8f, r.getHeight() * 0.58f)));
+        g.setColour (isEnabled() ? t.text : t.textFaint);
+        g.drawText (param.getCurrentValueAsText(), c, juce::Justification::centredLeft, true);
         return;
     }
 
@@ -312,14 +378,15 @@ void NumberBox::paint (juce::Graphics& g)
 
     if (flat)
     {
-        g.setFont (fonts::medium (13.5f));
+        g.setFont (flatCaptionFont());
         const auto value = param.getCurrentValueAsText();
-        const float wc = caption.isNotEmpty() ? fonts::stringWidth (g.getCurrentFont(), caption + " ") : 0.0f;
-        const float wv = fonts::stringWidth (g.getCurrentFont(), value);
+        const float wc = caption.isNotEmpty() ? fonts::stringWidth (g.getCurrentFont(), caption + " ") + (t.isSilk() ? 3.0f : 0.0f) : 0.0f;
+        const float wv = fonts::stringWidth (flatValueFont(), value) + (t.isSilk() ? 1.0f : 0.0f);
         auto area = r.withSizeKeepingCentre (wc + wv, r.getHeight());
         g.setColour (t.textFaint);
         g.drawText (caption, area.removeFromLeft (wc), juce::Justification::centredLeft, false);
-        g.setColour (over ? t.text : t.text.withAlpha (0.85f));
+        g.setFont (flatValueFont());
+        g.setColour (over || t.isSilk() ? t.text : t.text.withAlpha (0.85f));
         g.drawText (value, area, juce::Justification::centredLeft, false);
         return;
     }
@@ -383,7 +450,9 @@ void IconButton::paintButton (juce::Graphics& g, bool over, bool down)
     auto r = getLocalBounds().toFloat().reduced (0.5f);
     const bool on = getToggleState();
 
-    if (! minimal && (drawBackground || over || on))
+    if (t.isSilk() && ! minimal && (drawBackground || over || on))
+        paint::liftedTab (g, r, 6.4f, over, on ? onColour : juce::Colour());
+    else if (! minimal && (drawBackground || over || on))
     {
         g.setColour (on ? onColour.withAlpha (0.16f) : (down ? t.bg4.brighter (0.05f) : over ? t.bg4 : t.bg3));
         g.fillRoundedRectangle (r, t.radius - 2.0f);
@@ -419,6 +488,15 @@ void PillButton::paintButton (juce::Graphics& g, bool over, bool down)
     const bool on = getToggleState();
     const auto oc = onColour.isTransparent() ? t.accent : onColour;
     const float rad = juce::jmin (t.radius - 1.0f, r.getHeight() * 0.5f);
+
+    if (t.isSilk())
+    {
+        paint::liftedTab (g, r, 6.4f, over, on ? oc : juce::Colour());
+        g.setColour (on || over ? t.text : t.silkInkQuiet);
+        g.setFont (fonts::semibold (juce::jlimit (10.5f, 12.8f, r.getHeight() * 0.52f)));
+        g.drawText (getButtonText(), r, juce::Justification::centred, false);
+        return;
+    }
 
     g.setColour (on ? oc.withAlpha (0.18f) : (down ? t.bg4.brighter (0.05f) : over ? t.bg4 : t.bg3));
     g.fillRoundedRectangle (r, rad);
@@ -473,7 +551,10 @@ void Fader::paint (juce::Graphics& g)
         g.fillRect (tr.getCentreX() - 7.0f, y - 0.5f, 14.0f, 1.0f);
     }
 
-    paint::pillHandle (g, getCapBounds(), isMouseOver() || dragging, dragging);
+    if (t.isSilk())
+        paint::silkCap (g, getCapBounds().withSizeKeepingCentre (juce::jmin (22.0f, getCapBounds().getWidth()), 8.0f), isMouseOver() || dragging);
+    else
+        paint::pillHandle (g, getCapBounds(), isMouseOver() || dragging, dragging);
 
     if (caption.isNotEmpty())
     {
@@ -539,10 +620,14 @@ void FlatButton::paintButton (juce::Graphics& g, bool over, bool down)
     auto col = ! isEnabled() ? t.textFaint : (on ? t.text : (over ? t.text : t.text.withAlpha (0.78f)));
     if (down) col = col.withMultipliedAlpha (0.8f);
 
-    g.setFont (fonts::medium (fontHeight));
-    const auto& f = g.getCurrentFont();
+    // silk: the value is semibold where it stands next to dimmed text
+    const bool split = t.isSilk() && (dimPrefix.isNotEmpty() || dimSuffix.isNotEmpty());
+    const auto f = fonts::medium (t.isSilk() && juce::exactlyEqual (fontHeight, 13.5f) ? 14.0f : fontHeight);
+    const auto ft = split ? fonts::semibold (f.getHeight()) : f;
+    if (split && isEnabled()) col = t.text;
+    g.setFont (f);
     const auto txt = getButtonText();
-    const float wp = fonts::stringWidth (f, dimPrefix), wt = fonts::stringWidth (f, txt), ws = fonts::stringWidth (f, dimSuffix);
+    const float wp = fonts::stringWidth (f, dimPrefix), wt = fonts::stringWidth (ft, txt) + (split ? 1.0f : 0.0f), ws = fonts::stringWidth (f, dimSuffix);
     const float arrowW = arrow ? 14.0f : 0.0f;
 
     // Everything is laid out as one centred run: [prefix][text][suffix][arrow]
@@ -556,7 +641,9 @@ void FlatButton::paintButton (juce::Graphics& g, bool over, bool down)
 
     g.setColour (col);
     auto textArea = area.removeFromLeft (wt);
+    g.setFont (ft);
     g.drawText (txt, textArea, juce::Justification::centredLeft, false);
+    g.setFont (f);
 
     if (ws > 0.0f)
     {
@@ -567,6 +654,7 @@ void FlatButton::paintButton (juce::Graphics& g, bool over, bool down)
     if (arrow)
     {
         const auto c = area.removeFromLeft (arrowW).getCentre().translated (2.0f, 0.0f);
+        if (t.isSilk()) { paint::menuArrow (g, c.translated (0.5f, 0.5f), over ? t.text : t.textDim, 7.6f); return; }
         juce::Path tri;
         tri.addTriangle (c.x - 3.5f, c.y - 1.5f, c.x + 3.5f, c.y - 1.5f, c.x, c.y + 2.5f);
         g.setColour (col.withMultipliedAlpha (0.8f));

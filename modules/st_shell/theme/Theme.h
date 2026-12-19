@@ -11,6 +11,13 @@ namespace st
 */
 struct Theme
 {
+    /** Shape language of the shared controls (opt-in, set once at start-up next to the colours).
+        classic: grey hardware faces, small-caps captions, red-rimmed heroes.
+        silk:    smoked glass, softly lifted tabs, open knob outlines, sentence-case captions, no hard red (ST Sat). */
+    enum class Style { classic, silk };
+    Style style = Style::classic;
+    bool isSilk() const noexcept { return style == Style::silk; }
+
     // Surfaces (darkest -> lightest). Warm, near-black with a deep red cast.
     juce::Colour bg0        { 0xff0b0708 };   // window backdrop (bottom)
     juce::Colour bg1        { 0xff140c0e };   // main surfaces
@@ -47,6 +54,17 @@ struct Theme
     juce::Colour warning    { 0xffffcc4d };
     juce::Colour danger     { 0xffff4d4d };
 
+    // Silk style only: inks and faces of the controls
+    juce::Colour silkFaceTop    { 0xff2c2a31 };   // knob faces, lifted tabs (top)
+    juce::Colour silkFace       { 0xff19181c };   // knob faces (bottom), fills behind rings and dots
+    juce::Colour silkWell       { 0xff0f0e11 };   // wells, slots
+    juce::Colour silkOutline    { 0xff5f5d67 };   // open outline of a knob
+    juce::Colour silkTick       { 0xff55535c };   // unlit ticks
+    juce::Colour silkCap        { 0xff34323a };   // fader caps
+    juce::Colour silkMark       { 0xfff4f1f8 };   // the white value marks
+    juce::Colour silkInk        { 0xffdddce2 };   // captions
+    juce::Colour silkInkQuiet   { 0xffb4b2bb };   // icons, secondary values
+
     // Series palette — used for modulation sources (and anything needing distinct hues)
     std::array<juce::Colour, 8> series {{
         juce::Colour (0xff4cd07d), juce::Colour (0xff4fd6e0), juce::Colour (0xff3d8ef0), juce::Colour (0xff6b5cf0),
@@ -76,8 +94,13 @@ namespace fonts
     inline juce::Font semibold (float h) { return make (h, Weight::semibold); }
     inline juce::Font bold     (float h) { return make (h, Weight::bold); }
 
-    /** Small all-caps label style used for control captions. */
-    inline juce::Font caption (float h = 10.5f) { return make (h, Weight::semibold, 0.08f); }
+    /** Label style used for control captions: small, tracked all-caps; in the silk style plain semibold. */
+    inline juce::Font caption (float h = 10.5f)
+    {
+        return Theme::get().isSilk() ? make (h + 0.6f, Weight::semibold) : make (h, Weight::semibold, 0.08f);
+    }
+    /** The text as a caption shows it: upper case, or as written in the silk style. */
+    inline juce::String captionText (const juce::String& s) { return Theme::get().isSilk() ? s : s.toUpperCase(); }
 
     float stringWidth (const juce::Font&, const juce::String&);
 }

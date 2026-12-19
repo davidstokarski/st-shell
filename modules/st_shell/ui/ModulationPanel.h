@@ -8,6 +8,13 @@ namespace modulation_detail
     class SourceTab;
     class SourceEditor;
     class RoutingRow;
+
+    /** A source's name as the UI shows it: "ENV 1", or "Env 1" in the silk style. */
+    inline juce::String displayName (const juce::String& n)
+    {
+        if (! Theme::get().isSilk() || n.startsWith ("LFO")) return n;
+        return n.substring (0, 1) + n.substring (1).toLowerCase();
+    }
 }
 
 //==============================================================================

@@ -6,47 +6,6 @@ namespace trails_detail
     constexpr int blurRadius = 4, blurPasses = 3; // ~3 box passes approximate a gaussian
     constexpr double updatePeriod = 1.0 / 30.0;
 
-    /** In-place box blur of one line of premultiplied ARGB pixels (outside the line counts as transparent). */
-    static void blurLine (juce::uint8* p, int n, int step, int r, std::vector<juce::uint8>& src)
-    {
-        src.resize ((size_t) n * 4);
-        for (int i = 0; i < n; ++i)
-            std::memcpy (&src[(size_t) i * 4], p + (size_t) i * (size_t) step, 4);
-
-        int sum[4] = { 0, 0, 0, 0 };
-        const int win = 2 * r + 1;
-        for (int k = 0; k <= r && k < n; ++k)
-            for (int c = 0; c < 4; ++c)
-                sum[c] += src[(size_t) k * 4 + (size_t) c];
-
-        for (int i = 0; i < n; ++i)
-        {
-            auto* out = p + (size_t) i * (size_t) step;
-            for (int c = 0; c < 4; ++c)
-                out[c] = (juce::uint8) (sum[c] / win);
-
-            const int add = i + r + 1, rem = i - r;
-            if (add < n) for (int c = 0; c < 4; ++c) sum[c] += src[(size_t) add * 4 + (size_t) c];
-            if (rem >= 0) for (int c = 0; c < 4; ++c) sum[c] -= src[(size_t) rem * 4 + (size_t) c];
-        }
-    }
-
-    static void boxBlur (juce::Image& img, int radius, int passes)
-    {
-        juce::Image::BitmapData d (img, juce::Image::BitmapData::readWrite);
-        if (d.pixelFormat != juce::Image::ARGB)
-            return;
-
-        std::vector<juce::uint8> scratch;
-        for (int pass = 0; pass < passes; ++pass)
-        {
-            for (int y = 0; y < d.height; ++y)
-                blurLine (d.getLinePointer (y), d.width, d.pixelStride, radius, scratch);
-            for (int x = 0; x < d.width; ++x)
-                blurLine (d.getPixelPointer (x, 0), d.height, d.lineStride, radius, scratch);
-        }
-    }
-
     struct Hasher
     {
         std::uint64_t h = 1469598103934665603ull;
@@ -128,8 +87,12 @@ void ModulationTrails::refresh()
         {
             const auto id = k->getParameter().getParameterID();
             if (matrix.isTarget (id))
-                knobs.push_back ({ k, id });
+                knobs.push_back ({ c, k, nullptr, 0, id });
         }
+        if (auto* z = dynamic_cast<ModulationZones*> (c))
+            for (int i = 0; i < z->getNumModulationZones(); ++i)
+                if (auto* p = z->getModulationZoneParameter (i); p != nullptr && matrix.isTarget (p->getParameterID()))
+                    knobs.push_back ({ c, nullptr, z, i, p->getParameterID() });
 
         for (auto* child : c->getChildren())
             stack.push_back (child);
@@ -153,8 +116,17 @@ ModulationTrails::Glow& ModulationTrails::glowFor (int source)
 
 juce::Path ModulationTrails::makeTrailPath (const Link& l)
 {
-    const float dy = juce::jmax (48.0f, l.from.y - l.to.y);
+    const float rise = l.from.y - l.to.y;
     juce::Path p;
+    if (Theme::get().isSilk())
+    {
+        // short rises stay short: a flat S that leaves and arrives vertically
+        const float bend = juce::jmax (10.0f, rise * 0.5f);
+        p.startNewSubPath (l.from);
+        p.cubicTo (l.from.x, l.from.y - bend, l.to.x, l.to.y + bend, l.to.x, l.to.y);
+        return p;
+    }
+    const float dy = juce::jmax (48.0f, rise);
     p.startNewSubPath (l.from);
     p.cubicTo (l.from.x, l.from.y - dy * 0.5f, l.to.x, l.to.y + dy * 0.6f, l.to.x, l.to.y);
     return p;
@@ -197,6 +169,13 @@ void ModulationTrails::render (Glow& g)
         for (auto& l : g.links)
         {
             const auto path = makeTrailPath (l);
+            if (Theme::get().isSilk())
+            {
+                // only a soft halo along the filament, nothing pooled under the control
+                gr.setColour (c.withAlpha (0.3f));
+                gr.strokePath (path, juce::PathStrokeType (8.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                continue;
+            }
             gr.setColour (c.withAlpha (0.14f));
             gr.strokePath (path, juce::PathStrokeType (30.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             gr.setColour (c.withAlpha (0.30f));
@@ -210,7 +189,7 @@ void ModulationTrails::render (Glow& g)
         }
 
         // a little light rising from the connector
-        gr.setColour (c.withAlpha (0.3f));
+        gr.setColour (c.withAlpha (Theme::get().isSilk() ? 0.0f : 0.3f));
         gr.fillEllipse (juce::Rectangle<float> (26.0f, 20.0f).withCentre (g.links.front().from.translated (0.0f, -4.0f)));
     }
     boxBlur (img, blurRadius, blurPasses);
@@ -271,14 +250,14 @@ void ModulationTrails::update (double dt)
         const auto from = getLocalPoint (strip.getComponent(), *conn - juce::Point<float> (0.0f, ModulationStrip::connectorRadius + 1.0f));
         for (auto& k : knobs)
         {
-            auto* knob = k.knob.getComponent();
-            if (knob == nullptr || k.paramId != r.targetId || ! isVisibleWithin (*knob))
+            auto* c = k.component.getComponent();
+            if (c == nullptr || k.paramId != r.targetId || ! isVisibleWithin (*c))
                 continue;
 
             auto& g = glowFor (src);
             g.live = true;
-            g.links.push_back ({ from, getLocalPoint (knob, knob->getModulationAnchor()),
-                                 getLocalArea (knob, knob->getDialBounds()), true });
+            g.links.push_back ({ from, getLocalPoint (c, k.knob != nullptr ? k.knob->getModulationAnchor() : k.zones->getModulationZoneAnchor (k.zone)),
+                                 getLocalArea (c, k.knob != nullptr ? k.knob->getDialBounds() : k.zones->getModulationZoneBounds (k.zone)), true });
         }
     }
 
@@ -381,6 +360,16 @@ void ModulationTrails::paint (juce::Graphics& g)
     {
         const float a = alphaFor (*glow);
         if (a < 0.004f) continue;
+        if (Theme::get().isSilk())
+        {
+            g.setColour (glow->colour.withAlpha (0.45f + 0.4f * a));
+            for (auto& l : glow->links)
+            {
+                g.strokePath (makeTrailPath (l), juce::PathStrokeType (1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.fillEllipse (juce::Rectangle<float> (5.4f, 5.4f).withCentre (l.to));
+            }
+            continue;
+        }
         g.setColour (glow->colour.withAlpha (0.11f * a));
         for (auto& l : glow->links)
             g.strokePath (makeTrailPath (l), juce::PathStrokeType (1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));

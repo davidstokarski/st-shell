@@ -44,9 +44,13 @@ protected:
     virtual void layoutContent (juce::Rectangle<int> content) = 0;
     virtual void paintContent (juce::Graphics&) {}
     void requestClose() { if (onClose) onClose(); }
+    /** Silk style: a colour for the small dot before the title (what the popover belongs to, e.g. the band). */
+    void setTint (juce::Colour c) { tint = c; repaint(); }
 
 private:
     juce::String title, subtitle;
+    juce::Colour tint;
+    float titleWidth() const;
     IconButton closeButton { icons::Icon::close, "Close" };
 };
 

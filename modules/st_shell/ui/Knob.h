@@ -30,10 +30,14 @@ protected:
     void setNormalisedAsGesture (float);
     void resetToDefault();
     void showContextMenu (std::function<void (juce::PopupMenu&)> addOwnItems);
+    /** The same menu for another parameter of the control (the ring of a knob). */
+    void showContextMenuFor (juce::RangedAudioParameter&, std::function<void (juce::PopupMenu&)> addOwnItems,
+                             std::function<void (juce::PopupMenu&)> extend, std::function<void()> reset);
 
     virtual void valueChanged() { repaint(); }
     /** Names the undo step of the edit that just ended after the parameter and its new value (undo history list). */
     void nameUndoStep();
+    void nameUndoStep (juce::RangedAudioParameter&);
 
 private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ParameterControl)
@@ -47,8 +51,13 @@ private:
 
     Modulation: drop target for modulation sources dragged from st::ModulationPanel
     (wired by st::ModulationBinder through onModulationDropped).
+
+    Look::dial is a knob with two full controls: the middle edits the main parameter, the ring around it the rim
+    parameter (setRimParameter). Every gesture (drag, fine drag, wheel, double-click, Cmd-click, alt-click, typed
+    value, right-click menu, modulation drop and depth) acts on the part under the pointer, and so do the two
+    halves of the caption "Middle / Ring".
 */
-class Knob : public ParameterControl, public juce::DragAndDropTarget, private juce::Timer
+class Knob : public ParameterControl, public juce::DragAndDropTarget, public ModulationZones, private juce::Timer
 {
 public:
     enum class Size { large, medium, small, mini };
@@ -59,7 +68,9 @@ public:
         at the bottom (the travel), for controls on translucent glass (floating band controls). */
     /*  glass = flat's geometry for frosted panels: a dark face with a thin open outline and the value arc just
         inside it; the range rim is drawn in the knob's own colour with a white marker at its end. */
-    enum class Look { classic, ringed, arc, flat, glass };
+    /*  dial = glass with a second control around it, see above. The ring is drawn by RimStyle::ticks or ::mark, and
+        modulation as thin arcs outside: the outermost for the middle, the one just inside it for the ring. */
+    enum class Look { classic, ringed, arc, flat, glass, dial };
 
     Knob (juce::RangedAudioParameter&, juce::UndoManager* = nullptr, const juce::String& label = {});
 
@@ -86,11 +97,31 @@ public:
         - spread: L / R markers spread symmetrically around the value (stereo spread, balance)
         - range:  the rim value is an OFFSET in the main parameter's units (e.g. a dynamic EQ range in dB):
                   a span from the value to value + offset, plus optional live activity on top. */
-    enum class RimStyle { spread, range };
+    /*  - ticks:  (dial) 57 ticks lit from the bottom left up to the value, one white mark at the value
+        - mark:   (dial) a plain track with one white mark; the span from the centre is tinted */
+    enum class RimStyle { spread, range, ticks, mark };
     void setRimStyle (RimStyle s) { rimStyle = s; repaint(); }
     /** For RimStyle::range: live offset (same units as the rim parameter), polled at ~30 Hz, e.g. the
         current dynamic gain change. Drawn in the warning (yellow) colour over the range span. */
     void setRimActivitySource (std::function<float()> fn);
+    /** Look::dial: which plain value of the ring points straight up (e.g. 0 dB of a -36..+24 dB gain). Only the
+        drawing changes: each side of it fills half of the travel, the parameter's own range is untouched. */
+    void setRimCentreValue (float plain) { rimCentre = plain; hasRimCentre = true; repaint(); }
+    /** Look::dial: writes the value in the middle of the face (number over unit). While the ring is hovered or
+        dragged it shows the ring's value with its name instead. */
+    void setCentreReadout (bool b) { centreReadout = b; repaint(); }
+    /** Keeps the dial at most this wide, whatever the component's size (room for a long caption). 0 = as large as fits. */
+    void setDialSize (float px) { dialSize = px; repaint(); }
+    /** Lets the caption move up into the open bottom of the dial by this many pixels. */
+    void setCaptionOverlap (float px) { captionOverlap = px; repaint(); }
+
+    // ModulationZones: the ring of a dial
+    int getNumModulationZones() const override { return look == Look::dial && rimParam != nullptr ? 1 : 0; }
+    juce::RangedAudioParameter* getModulationZoneParameter (int) const override { return rimParam; }
+    void setModulationZoneBinding (int, Binding) override;
+    void setModulationZoneHint (int, bool show, juce::Colour) override;
+    juce::Point<float> getModulationZoneAnchor (int) const override;
+    juce::Rectangle<float> getModulationZoneBounds (int) const override { return getDialBounds(); }
 
     /** Dragging the outer modulation arc adjusts modulation depth (wired by ModulationBinder). */
     std::function<void()> onModulationDepthBegin;
@@ -116,12 +147,14 @@ public:
 
     bool isInterestedInDragSource (const SourceDetails&) override;
     void itemDragEnter (const SourceDetails&) override;
+    void itemDragMove (const SourceDetails&) override;
     void itemDragExit (const SourceDetails&) override;
     void itemDropped (const SourceDetails&) override;
 
     void paint (juce::Graphics&) override;
     void mouseEnter (const juce::MouseEvent&) override { hovering = true; repaint(); }
     void mouseExit (const juce::MouseEvent&) override { hovering = false; repaint(); }
+    bool hitTest (int x, int y) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
@@ -133,6 +166,8 @@ public:
 
     void showTextEntry();
 
+    /** True while the value is shown in place of the caption (hovered or dragged). */
+    bool isShowingValue() const noexcept { return hovering || dragging; }
     /** True while the rim (second parameter) is hovered or dragged. */
     bool isRimActive() const noexcept { return rimParam != nullptr && (dragging ? dragZone == Zone::rim : hovering && hoverZone == Zone::rim); }
 
@@ -140,12 +175,13 @@ private:
     juce::String label;
     juce::Colour colour;
     Size size = Size::medium;
-    Look look = Look::classic;
+    Look look = Theme::get().isSilk() ? Look::glass : Look::classic;
     float getCaptionHeight() const noexcept;
+    float captionFontHeight() const noexcept;
 
-    struct Geometry { juce::Point<float> centre; float R, modW, outerR, rimW, discR; };
+    struct Geometry { juce::Point<float> centre; float R, modW, outerR, rimW, discR; float rimModR = 0.0f, modR = 0.0f; };
     Geometry geometry() const;
-    enum class Zone { value, rim, modDepth };
+    enum class Zone { value, rim, modDepth, rimModDepth };
     Zone zoneAt (juce::Point<float>) const;
     Zone dragZone = Zone::value, hoverZone = Zone::value;
 
@@ -165,6 +201,25 @@ private:
     bool modDropHover = false, modDropHint = false;
     juce::Colour modDropColour;
     std::unique_ptr<juce::TextEditor> textEntry;
+
+    // Look::dial
+    bool hasRimCentre = false, centreReadout = false, rimDropHover = false, rimDropHint = false, textEntryForRim = false;
+    float rimCentre = 0.0f, captionOverlap = 0.0f, dialSize = 0.0f;
+    Binding rimBinding;
+    ModulationDisplay rimModState;
+    bool isDial() const noexcept { return look == Look::dial; }
+    bool hasRimControl() const noexcept { return rimAttachment != nullptr && rimParam != nullptr; }
+    float rimAngle (float normalised) const;
+    juce::Range<float> captionSplit() const;      // x of the end of "Middle" and the start of "Ring" in the caption
+    void setRimAsGesture (float normalised);
+    void resetRim();
+    bool isRimZone (Zone z) const noexcept { return isDial() && hasRimControl() && (z == Zone::rim || z == Zone::rimModDepth); }
+    void updateTimer();
+    void openTextEntry (bool forRim);
+    void paintDial (juce::Graphics&, const Geometry&, float valueAngle);
+    void paintDialCaption (juce::Graphics&);
+    /** Writes a value where the caption is, clear of the modulation dots at its end. */
+    void drawCaptionValue (juce::Graphics&, const juce::String&, juce::Colour);
 
     void timerCallback() override;
     juce::String getValueText() const;

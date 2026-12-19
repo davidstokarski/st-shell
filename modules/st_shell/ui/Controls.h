@@ -72,6 +72,8 @@ public:
     void setGreyStyle (bool b) { grey = b; repaint(); }
     /** Text only: "Caption  Value ▾" (footer style). */
     void setFlatStyle (bool b) { flat = b; repaint(); }
+    /** Draws a small glyph before the text, in the accent colour (a 14 px wide area; silk style). */
+    void setGlyph (std::function<void (juce::Graphics&, juce::Rectangle<float>, juce::Colour)> fn) { glyph = std::move (fn); repaint(); }
 
     void paint (juce::Graphics&) override;
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
@@ -83,6 +85,7 @@ private:
     juce::String caption;
     juce::Colour accent;
     bool large = false, arrows = false, grey = false, flat = false;
+    std::function<void (juce::Graphics&, juce::Rectangle<float>, juce::Colour)> glyph;
     int getIndex() const;
     int getNumChoices() const;
     void step (int delta);

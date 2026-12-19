@@ -15,7 +15,7 @@ pattern is done in practice.
 | Per-band reverb with compression and cross-band ducking | `Source/dsp/Engine.cpp` (`BandProcessor::processSpace`, `Engine::process`) |
 | Large style library with calibration tables + test/calibration tool | `Source/dsp/Saturation*.h/.cpp`, `tests/SaturationTests.cpp` |
 | Full-window interactive display: spectrum, band columns, dashed crossovers, pill handles, mod dots, dirty-only repaint | `Source/ui/MultibandDisplay.cpp` |
-| Floating control bar with buttons on its edge, ringed knobs with rim parameters, tone faders, `•••` openers | `Source/ui/Panels.cpp` (`FloatingBandPanel`) |
+| Floating control bar on frosted glass (`st::FrostPane` in the editor), dial knobs with two parameters each, tone curve, menus with glyphs, `•••` openers | `Source/ui/Panels.cpp` (`FloatingBandPanel`) |
 | Popovers built on `st::Popover` (dynamics transfer curve, reverb settings + envelope preview + duck meter) | `Source/ui/Panels.cpp` (`DynamicsPopover`, `SpacePopover`) |
 | Footer tray with flat dropdowns / toggles / number boxes | `Source/ui/Panels.cpp` (`FooterBar`) |
 | Editor: layout, gliding panel, cross-fades, popover placement, modulation strip/binder/trails, buffered caching | `Source/PluginEditor.cpp` |

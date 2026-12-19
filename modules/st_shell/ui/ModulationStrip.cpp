@@ -28,6 +28,15 @@ static float verticalOffset (const juce::Component& c)
 static void paintTileFrame (juce::Graphics& g, juce::Rectangle<float> r, float radius, juce::Colour border)
 {
     const auto& t = Theme::get();
+    if (t.isSilk())
+    {
+        radius = juce::jmax (radius, 9.6f);
+        g.setColour (t.bg2.withAlpha (0.9f));
+        g.fillRoundedRectangle (r, radius);
+        g.setColour (border);
+        g.drawRoundedRectangle (r.reduced (0.5f), radius - 0.5f, 0.9f);
+        return;
+    }
     paint::softShadow (g, r, radius, 9.0f, 0.7f);
 
     g.setGradientFill (juce::ColourGradient (t.bg2.brighter (0.03f), 0.0f, r.getY(),
@@ -105,7 +114,7 @@ public:
             }
         }
 
-        setTooltip (info.name + (isMacro() ? ": drag the dot onto a knob, drag the fader to set the value, click to edit"
+        setTooltip (modulation_detail::displayName (info.name) + (isMacro() ? ": drag the dot onto a knob, drag the fader to set the value, click to edit"
                                            : ": drag the dot onto a knob to modulate it, click to edit"));
     }
 
@@ -193,6 +202,7 @@ public:
 
         auto border = t.stroke;
         if (hoverPart == Part::tile || pressPart == Part::tile) border = t.bg4.brighter (0.2f);
+        if (t.isSilk()) border = juce::Colours::white.withAlpha (hoverPart == Part::tile || pressPart == Part::tile ? 0.24f : 0.12f);
         if (sel)  border = colour.withAlpha (0.38f).interpolatedWith (t.stroke, 0.35f);
         if (open) border = colour.withAlpha (0.75f);
 
@@ -212,23 +222,27 @@ public:
         // connector (drawn after the tile so it can sit on a tall macro tile's top edge)
         const auto c = getConnectorCentre();
         const bool connHover = hoverPart == Part::connector || strip.getDraggingSource() == index;
-        g.setColour (colour.withAlpha (0.03f + 0.08f * haloValue));
+        g.setColour (colour.withAlpha (t.isSilk() ? 0.0f : 0.03f + 0.08f * haloValue));
         g.fillEllipse (juce::Rectangle<float> (ModulationStrip::connectorRadius * 4.2f, ModulationStrip::connectorRadius * 4.2f).withCentre (c));
         paint::connectorDot (g, c, ModulationStrip::connectorRadius, colour, connHover);
 
         // name + chevron
         auto nameArea = getNameArea();
         const auto font = fonts::semibold (12.5f);
-        const float textW = fonts::stringWidth (font, info.name);
-        const float chevW = 9.0f, gap = 5.0f;
+        const auto name = modulation_detail::displayName (info.name);
+        const float textW = fonts::stringWidth (font, name);
+        const float chevW = 9.0f, gap = t.isSilk() ? 7.0f : 5.0f;
         auto row = nameArea.withSizeKeepingCentre (juce::jmin (nameArea.getWidth(), textW + gap + chevW), nameArea.getHeight());
         const bool nameHover = hoverPart == Part::name;
-        g.setColour (nameHover || open ? t.text : t.text.withAlpha (0.82f));
+        g.setColour (nameHover || open ? t.text : t.text.withAlpha (t.isSilk() ? 0.92f : 0.82f));
         g.setFont (font);
-        g.drawText (info.name, row.removeFromLeft (textW + 1.0f), juce::Justification::centredLeft, false);
+        g.drawText (name, row.removeFromLeft (textW + 1.0f), juce::Justification::centredLeft, false);
         row.removeFromLeft (gap - 1.0f);
-        icons::draw (g, icons::Icon::chevronDown, row.withSizeKeepingCentre (chevW, chevW).translated (0.0f, 0.5f),
-                     nameHover ? t.text : t.textFaint, 1.7f);
+        if (t.isSilk())
+            paint::menuArrow (g, row.getCentre().translated (0.0f, 0.5f), nameHover ? t.text : t.textDim, 7.2f);
+        else
+            icons::draw (g, icons::Icon::chevronDown, row.withSizeKeepingCentre (chevW, chevW).translated (0.0f, 0.5f),
+                         nameHover ? t.text : t.textFaint, 1.7f);
     }
 
     bool hitTest (int x, int y) override
@@ -440,6 +454,15 @@ private:
             if (i == 0) curve.startNewSubPath (pt); else curve.lineTo (pt);
         }
 
+        if (t.isSilk())
+        {
+            silkCurve (g, curve, bipolar ? yFor (0.5f) : plot.getBottom(), plot);
+            float raw = matrix.getLfoPhase (id.index) - offset;
+            raw -= std::floor (raw);
+            drawHead (g, { plot.getX() + raw * plot.getWidth(), yFor (matrix.getSourceValueNormalised (index)) });
+            return;
+        }
+
         // whisper of fill under the curve
         {
             juce::Path fill (curve);
@@ -484,6 +507,12 @@ private:
             if (i == 0) curve.startNewSubPath (pt); else curve.lineTo (pt);
         }
         const auto head = curve.getCurrentPosition();
+        if (t.isSilk())
+        {
+            silkCurve (g, curve, plot.getBottom(), plot);
+            drawHead (g, head);
+            return;
+        }
 
         juce::Path fill (curve);
         fill.lineTo (plot.getRight(), plot.getBottom());
@@ -497,9 +526,50 @@ private:
         drawHead (g, head);
     }
 
+    /** Silk style: soft fill to the resting line, three faint threads between the two, the curve on top. */
+    void silkCurve (juce::Graphics& g, const juce::Path& curve, float baseY, juce::Rectangle<float> plot) const
+    {
+        auto fill = curve;
+        fill.lineTo (plot.getRight(), baseY);
+        fill.lineTo (plot.getX(), baseY);
+        fill.closeSubPath();
+        g.setColour (colour.withAlpha (0.1f));
+        g.fillPath (fill);
+        g.setColour (colour.withAlpha (0.2f));
+        for (int k = 1; k < 4; ++k)
+            g.strokePath (curve, juce::PathStrokeType (0.8f), juce::AffineTransform::scale (1.0f, (float) k * 0.25f, 0.0f, baseY));
+        g.setColour (colour);
+        g.strokePath (curve, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    /** Silk style: a thin slot with a filled line and a slim cap. */
+    void paintSilkMacro (juce::Graphics& g, juce::Rectangle<float> tile)
+    {
+        const auto& t = Theme::get();
+        const bool hot = hoverPart == Part::tile || macroDragging;
+        const auto slot = juce::Rectangle<float> (3.2f, tile.getHeight() - 30.0f).withCentre ({ tile.getCentreX(), tile.getCentreY() + 4.5f });
+        g.setColour (t.silkWell);
+        g.fillRoundedRectangle (slot.expanded (0.4f), 2.0f);
+        const float y = slot.getBottom() - macroValue * slot.getHeight();
+        g.setColour (colour.withAlpha (0.85f));
+        g.fillRoundedRectangle (slot.withTop (y).withSizeKeepingCentre (2.4f, slot.getBottom() - y), 1.2f);
+        paint::silkCap (g, juce::Rectangle<float> (17.6f, 7.4f).withCentre ({ tile.getCentreX(), y }), hot);
+        if (hot)
+        {
+            // the value beside the cap's end of the travel that is free
+            g.setColour (t.text);
+            g.setFont (fonts::semibold (10.5f));
+            const bool above = y > slot.getCentreY();
+            g.drawText (macroParam != nullptr ? macroParam->getCurrentValueAsText() : juce::String(),
+                        juce::Rectangle<float> (tile.getWidth(), 14.0f).withCentre ({ tile.getCentreX(), above ? y - 13.0f : y + 13.0f }),
+                        juce::Justification::centred, false);
+        }
+    }
+
     void paintMacro (juce::Graphics& g, juce::Rectangle<float> tile)
     {
         const auto& t = Theme::get();
+        if (t.isSilk()) { paintSilkMacro (g, tile); return; }
         auto inner = tile.reduced (3.0f);
         inner.removeFromTop (ModulationStrip::connectorRadius + 4.0f);
         const float level = inner.getBottom() - macroValue * inner.getHeight();
@@ -533,8 +603,8 @@ private:
     {
         g.setColour (colour.withAlpha (0.25f));
         g.fillEllipse (juce::Rectangle<float> (10.0f, 10.0f).withCentre (head));
-        g.setColour (Theme::get().text);
-        g.fillEllipse (juce::Rectangle<float> (4.5f, 4.5f).withCentre (head));
+        g.setColour (Theme::get().isSilk() ? Theme::get().silkMark : Theme::get().text);
+        { const float d = Theme::get().isSilk() ? 5.4f : 4.5f; g.fillEllipse (juce::Rectangle<float> (d, d).withCentre (head)); }
     }
 };
 
@@ -567,7 +637,7 @@ public:
         const auto& t = Theme::get();
         const bool over = isMouseOver() && available;
         const auto r = getTileArea();
-        paintTileFrame (g, r, 6.0f, over ? t.bg4.brighter (0.2f) : t.stroke);
+        paintTileFrame (g, r, 6.0f, t.isSilk() ? juce::Colours::white.withAlpha (over ? 0.24f : 0.12f) : over ? t.bg4.brighter (0.2f) : t.stroke);
         icons::draw (g, icons::Icon::plus, r.withSizeKeepingCentre (17.0f, 17.0f),
                      ! available ? t.textFaint.withAlpha (0.5f) : (over ? t.text : t.textDim), 1.8f);
     }
@@ -702,9 +772,13 @@ void ModulationPopover::paint (juce::Graphics& g)
 {
     const auto& t = Theme::get();
     const auto panel = getPanelArea();
-    paint::glass (g, panel, t.radiusLarge + 1.0f, {}, 0.985f);
+    if (t.isSilk())
+        paint::smokedPanel (g, panel, 14.0f);
+    else
+        paint::glass (g, panel, t.radiusLarge + 1.0f, {}, 0.985f);
 
     // faint source-coloured light along the top edge
+    if (! t.isSilk())
     {
         juce::Graphics::ScopedSaveState state (g);
         juce::Path clip;
@@ -718,13 +792,18 @@ void ModulationPopover::paint (juce::Graphics& g)
 
     auto head = panel.reduced ((float) pad).removeFromTop ((float) header).translated (0.0f, -4.0f);
     const auto dot = head.removeFromLeft (14.0f).withSizeKeepingCentre (10.0f, 10.0f);
-    g.setColour (colour.withAlpha (0.25f));
-    g.fillEllipse (dot.expanded (3.0f));
-    g.setColour (colour);
-    g.fillEllipse (dot);
+    if (t.isSilk())
+        paint::connectorDot (g, dot.getCentre(), 7.0f, colour, false);
+    else
+    {
+        g.setColour (colour.withAlpha (0.25f));
+        g.fillEllipse (dot.expanded (3.0f));
+        g.setColour (colour);
+        g.fillEllipse (dot);
+    }
     head.removeFromLeft (8.0f);
 
-    const auto name = strip.getMatrix().getSourceName (strip.getMatrix().getSourceId (index));
+    const auto name = modulation_detail::displayName (strip.getMatrix().getSourceName (strip.getMatrix().getSourceId (index)));
     const auto font = fonts::semibold (14.0f);
     g.setColour (t.text);
     g.setFont (font);
@@ -732,8 +811,9 @@ void ModulationPopover::paint (juce::Graphics& g)
 
     const auto kind = strip.getMatrix().getSourceId (index).kind;
     head.removeFromLeft (fonts::stringWidth (font, name) + 10.0f);
-    paint::caption (g, kind == mod::SourceKind::lfo ? "LFO" : kind == mod::SourceKind::envelope ? "Envelope follower" : "Macro",
-                    head, t.textFaint, juce::Justification::centredLeft, 9.5f);
+    if (! (t.isSilk() && kind != mod::SourceKind::envelope))   // "LFO 1" and "Macro 1" say it already
+        paint::caption (g, kind == mod::SourceKind::lfo ? "LFO" : kind == mod::SourceKind::envelope ? "Envelope follower" : "Macro",
+                        head, t.textFaint, juce::Justification::centredLeft, t.isSilk() ? 11.6f : 9.5f);
 
     g.setColour (t.strokeSoft);
     g.fillRect (panel.getX() + (float) pad, panel.getY() + (float) pad + (float) header - 6.0f, panel.getWidth() - 2.0f * (float) pad, 1.0f);
@@ -895,7 +975,7 @@ juce::PopupMenu ModulationStrip::createAddMenu()
                 menu.addSectionHeader (title);
                 header = true;
             }
-            juce::PopupMenu::Item item (matrix.getSourceName (id));
+            juce::PopupMenu::Item item (modulation_detail::displayName (matrix.getSourceName (id)));
             item.colour = getSourceColour (i);
             item.action = [weak, this, i] { if (auto a = weak.lock(); a != nullptr && *a) showSource (i); };
             menu.addItem (std::move (item));
@@ -952,7 +1032,7 @@ juce::PopupMenu ModulationStrip::createSourceMenu (int flat)
     const auto n = (int) matrix.getRoutingsForSource (id).size();
     menu.addItem (n > 0 ? "Remove routings (" + juce::String (n) + ")" : juce::String ("Remove routings"), n > 0, false,
                   [m = &matrix, id] { m->removeAllRoutingsForSource (id); });
-    menu.addItem ("Remove " + matrix.getSourceName (id), guarded ([flat] (ModulationStrip& s) { s.removeSource (flat); }));
+    menu.addItem ("Remove " + modulation_detail::displayName (matrix.getSourceName (id)), guarded ([flat] (ModulationStrip& s) { s.removeSource (flat); }));
     return menu;
 }
 

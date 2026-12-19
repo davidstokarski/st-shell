@@ -82,6 +82,11 @@ void TextPrompt::close (bool accept)
 //==============================================================================
 HeaderBar::HeaderBar (ProcessorBase& p) : proc (p), product (JucePlugin_Name)
 {
+    if (Theme::get().isSilk())
+    {
+        settingsButton.setIcon (icons::Icon::sliders);
+        multiViewButton.setIcon (icons::Icon::rows);
+    }
     for (auto* b : { &undoButton, &redoButton, &prevButton, &nextButton, &settingsButton })
     {
         b->setMinimal (true);
@@ -226,8 +231,8 @@ void HeaderBar::paint (juce::Graphics& g)
         auto p = presetArea.toFloat();
         const bool over = isMouseOver() && presetArea.contains (getMouseXYRelative());
         auto name = proc.presets.getCurrentName();
-        g.setColour (over ? t.text : t.text.withAlpha (0.9f));
-        g.setFont (fonts::medium (14.0f));
+        g.setColour (over || t.isSilk() ? t.text : t.text.withAlpha (0.9f));
+        g.setFont (t.isSilk() ? fonts::semibold (15.0f) : fonts::medium (14.0f));
         g.drawText (name, p, juce::Justification::centred, true);
 
         if (modified)
