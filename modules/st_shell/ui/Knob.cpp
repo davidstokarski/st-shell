@@ -603,7 +603,8 @@ void Knob::paintDial (juce::Graphics& g, const Geometry& gm, float)
         {
             g.setFont (fonts::semibold (11.1f));
             g.setColour (overRim ? t.text : t.silkInkQuiet);
-            const float dx = gm.outerR * 0.951f + 0.2f, dy = gm.outerR * 0.975f - 4.2f * 0.8f;
+            const float clear = modState.active || rimModState.active ? 6.0f : 0.0f;   // step aside for the modulation arcs
+            const float dx = gm.outerR * 0.951f + 0.2f + clear, dy = gm.outerR * 0.975f - 4.2f * 0.8f;
             for (int k = 0; k < 2; ++k)
                 g.drawText (k == 0 ? "L" : "R", juce::Rectangle<float> (14.0f, 12.0f).withCentre ({ centre.x + (k == 0 ? -dx : dx), centre.y + dy }),
                             juce::Justification::centred, false);

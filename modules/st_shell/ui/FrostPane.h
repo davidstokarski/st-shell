@@ -20,6 +20,9 @@ public:
         (the editor background); both use the coordinates of `behind`. */
     FrostPane (juce::Component& behind, std::function<void (juce::Graphics&, juce::Rectangle<int> area)> paintBackdrop = {});
 
+    /** Draws the blurred content in place of behind.paint() (same coordinates), e.g. without handles or labels. */
+    void setBehindPainter (std::function<void (juce::Graphics&)> fn) { paintBehind = std::move (fn); repaint(); }
+
     /** Places the glass itself (parent coordinates). */
     void setGlassBounds (juce::Rectangle<int> r) { setBounds (r.expanded (margin)); }
     juce::Rectangle<int> getGlassBounds() const { return getBounds().reduced (margin); }
@@ -38,6 +41,7 @@ private:
 
     juce::Component::SafePointer<juce::Component> behind;
     std::function<void (juce::Graphics&, juce::Rectangle<int>)> paintBackdrop;
+    std::function<void (juce::Graphics&)> paintBehind;
     juce::Image image;
     Sheet sheet;
 

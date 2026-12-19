@@ -55,7 +55,8 @@ void FrostPane::paint (juce::Graphics& g)
             juce::Graphics::ScopedSaveState s (ig);
             paintBackdrop (ig, area);
         }
-        behind->paint (ig);
+        if (paintBehind) paintBehind (ig);
+        else behind->paint (ig);
     }
     trails_detail::boxBlur (image, 1, 2);
 
