@@ -3,7 +3,7 @@
 namespace st
 {
 
-/** Floating editor panel (Saturn-style popovers: dynamics detail, reverb settings, source editors...).
+/** Floating editor panel (dynamics detail, reverb settings, source editors...).
 
     - The component is `margin` px larger than the visible panel on every side, so the drop shadow
       is painted inside our own bounds (never clipped into dark square corners) and clicks in the

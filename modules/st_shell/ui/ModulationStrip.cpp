@@ -24,7 +24,7 @@ static float verticalOffset (const juce::Component& c)
     return juce::jmax (0.0f, ((float) c.getHeight() - (float) ModulationStrip::preferredHeight) * 0.5f);
 }
 
-/** Dark rounded tile with an outer shadow, inner top shadow and hairline border (Saturn-style). */
+/** Dark rounded tile with an outer shadow, inner top shadow and hairline border. */
 static void paintTileFrame (juce::Graphics& g, juce::Rectangle<float> r, float radius, juce::Colour border)
 {
     const auto& t = Theme::get();

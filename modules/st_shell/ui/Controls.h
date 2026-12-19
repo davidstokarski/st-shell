@@ -14,7 +14,7 @@ public:
     void setOnColour (juce::Colour c) { onColour = c; repaint(); }
     /** Inverted chips light up when the parameter is OFF (e.g. "bypass" displayed as "active"). */
     void setInverted (bool b) { inverted = b; repaint(); }
-    /** Hardware-style grey button face (Saturn-like header buttons). */
+    /** Hardware-style grey button face (classic style). */
     void setGreyStyle (bool b) { grey = b; repaint(); }
     /** Text only with a small indicator light (footer style). */
     void setFlatStyle (bool b) { flat = b; repaint(); }
@@ -156,7 +156,7 @@ private:
 };
 
 //==============================================================================
-/** Vertical fader with a pill cap (Saturn-style tone sliders). Bipolar parameters draw from the centre. */
+/** Vertical fader with a pill cap (tone sliders). Bipolar parameters draw from the centre. */
 class Fader : public ParameterControl
 {
 public:
@@ -181,7 +181,7 @@ private:
 };
 
 //==============================================================================
-/** Text-only button (Saturn header / footer style): no box, brightens on hover. */
+/** Text-only button (header / footer): no box, brightens on hover. */
 class FlatButton : public juce::Button
 {
 public:

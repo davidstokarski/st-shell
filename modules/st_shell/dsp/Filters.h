@@ -93,7 +93,7 @@ private:
 };
 
 //==============================================================================
-// Svf (Cytomic / Simper TPT state-variable filter)
+// Svf (TPT state-variable filter, Simper's form)
 //==============================================================================
 enum class SvfMode { lowPass, bandPass, highPass, notch, peak, allPass, bell, lowShelf, highShelf };
 

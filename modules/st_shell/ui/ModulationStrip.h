@@ -52,7 +52,7 @@ private:
 };
 
 //==============================================================================
-/** Saturn-style row of modulation-source tiles.
+/** Row of modulation-source tiles.
 
     Each shown source gets a column: a coloured connector dot (drag it onto any st::Knob bound by a
     ModulationBinder to create a routing), a tile with a live mini display (LFO waveform + playhead,

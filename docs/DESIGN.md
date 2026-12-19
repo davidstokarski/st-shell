@@ -1,7 +1,7 @@
 # ST design language
 
-The goal: a plugin that feels as expensive as FabFilter's — specifically the Saturn 2 / Pro-series interaction
-model — but darker, and unmistakably ours. Users of these plugins notice details, so details are the job.
+The goal: plugins that feel expensive, dark and calm, and are unmistakably ours. Users of these plugins notice details,
+so details are the job.
 
 Reference: ST Sat (`../st-sat`, screenshot in its README). Compare every new UI against it.
 

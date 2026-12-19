@@ -8,7 +8,7 @@
 namespace st::dsp
 {
 
-/** OTT-style combined upward + downward compressor (feed-forward), one instance per band.
+/** Combined upward + downward compressor (feed-forward), one instance per band.
 
     Signal flow per sample and channel:
       detector d = lerp(|x|, rms(x), rmsBlend)       (RMS = one-pole mean square, rmsWindowMs)
@@ -18,7 +18,7 @@ namespace st::dsp
       y = x * dB->gain(gainDb)
     Because the gain is a static function of the smoothed level, the steady-state gain
     equals computeStaticGainDb() exactly (attack/release apply to level rises / falls
-    for both directions, so upward boost recovers with "release" like OTT).
+    for both directions, so upward boost recovers with "release").
 
     Static curve (W = knee):
       down: soft-knee (Giannoulis) reduction above downThreshold with slope (1/R - 1).

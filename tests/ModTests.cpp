@@ -570,7 +570,7 @@ struct StripProcessor : TestProcessor
     explicit StripProcessor (const Config& cfg) : TestProcessor (cfg, makeStripLayout (cfg)) {}
 };
 
-/** Saturn-like backdrop + a glass band panel so snapshots show the strip in context. */
+/** Dark backdrop + a glass band panel so snapshots show the strip in context. */
 struct MockEditor : juce::Component
 {
     juce::Rectangle<float> panel;

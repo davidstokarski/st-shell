@@ -3,7 +3,7 @@
 namespace st
 {
 
-/** Level / gain-change history for scrolling dynamics displays (Pro-style level history, multiview modules):
+/** Level / gain-change history for scrolling dynamics displays (level displays, multiview modules):
     one frame every few milliseconds, written by the audio thread, read by any number of UI readers without
     consuming it (st::HistoryReader).
 

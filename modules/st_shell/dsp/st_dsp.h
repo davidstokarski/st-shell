@@ -6,7 +6,7 @@
 //   Utils.h        dB helpers, LinearSmoother, pan law, mid/side, buffer sanitiser
 //   Filters.h      Biquad (RBJ), Svf (TPT), OnePole, DcBlocker, TiltFilter
 //   Crossover.h    N-band Linkwitz-Riley crossover (LR2/LR4/LR8)
-//   Dynamics.h     UpDownCompressor (OTT-style)
+//   Dynamics.h     UpDownCompressor (upward + downward)
 //   Oversampler.h  runtime-switchable juce::dsp::Oversampling wrapper
 //   Delay.h        integer DelayLine (latency compensation)
 //   Envelope.h     EnvelopeFollower

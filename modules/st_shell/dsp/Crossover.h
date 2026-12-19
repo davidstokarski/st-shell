@@ -17,7 +17,7 @@ namespace st::dsp
         sum(bands) = AP_0 * AP_1 * ... * AP_{n-1} * input      (flat magnitude).
     LR8 is the squared 4th-order Butterworth (two Q's), not cascaded LR4.
 
-    All sections are Simper/Cytomic TPT SVFs (and a TPT one-pole for the LR2 allpass)
+    All sections are TPT SVFs (Simper's form) (and a TPT one-pole for the LR2 allpass)
     with DOUBLE state and coefficients: numerically robust at e.g. 20 Hz @ 768 kHz.
 
     Crossover frequencies are smoothed in the log-frequency domain (one-pole, default

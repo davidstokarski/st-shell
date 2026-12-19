@@ -62,7 +62,7 @@ class Knob : public ParameterControl, public juce::DragAndDropTarget, public Mod
 public:
     enum class Size { large, medium, small, mini };
     /** classic = matte grey disc with white crescent; ringed = adds the coloured rim (hero controls);
-        arc = dark disc with a thin value arc in the knob colour (Pro-style band controls). With
+        arc = dark disc with a thin value arc in the knob colour (band controls). With
         setRecessed (true) an arc knob sits in a dark well; the gap between well and disc is the rim zone.
         flat = like arc (same geometry, well and rim), drawn as a flat dark disc with a thin track ring that is open
         at the bottom (the travel), for controls on translucent glass (floating band controls). */
@@ -75,7 +75,7 @@ public:
     Knob (juce::RangedAudioParameter&, juce::UndoManager* = nullptr, const juce::String& label = {});
 
     /** Gestures for every knob in this plugin binary. false (default): double-click resets, Cmd-click types a
-        value. true (Pro-style): double-click types a value, Cmd-click resets. Alt-click always resets. */
+        value. true: double-click types a value, Cmd-click resets. Alt-click always resets. */
     static void setDoubleClickEntersValue (bool b) noexcept { doubleClickEntersValue() = b; }
     static bool& doubleClickEntersValue() noexcept { static bool b = false; return b; }
     ~Knob() override;

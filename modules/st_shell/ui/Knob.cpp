@@ -1028,7 +1028,7 @@ void Knob::paint (juce::Graphics& g)
     else
         paint::knobDisc (g, centre, discR, valueA, hovering || dragging);
 
-    // Hover: a faint light ring around the disc (FabFilter-style affordance)
+    // Hover: a faint light ring around the disc
     if ((hovering || dragging) && hoverZone == Zone::value && enabled && look != Look::flat && look != Look::glass)
     {
         g.setColour (juce::Colours::white.withAlpha (dragging ? 0.10f : 0.06f));

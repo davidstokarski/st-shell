@@ -26,10 +26,11 @@ After changing the shell, rebuild and test both plugins.
 
 ## Non-negotiables
 
-1. **Look**: dark, warm, hardware-inspired, modelled on the FabFilter Saturn 2 / Pro-series interaction model
-   (full-window display, floating band/control bar, matte knobs with crescent pointers, red-rimmed hero knobs,
-   pill handles, text-only header/footer, modulation tiles with glow trails). Never copy FabFilter names, logos,
-   preset names or artwork — our brand is the "ST" mark + product name.
+1. **Look**: our own design language, described in docs/DESIGN.md: near-black graphite, a full-window display, a floating
+   panel of smoked glass, dark dials whose outer ring can be a second control, pill handles, text-only header/footer,
+   modulation tiles with thin trails. New and redesigned plugins use the silk style. Never model a UI on another
+   company's product, and never use other companies' names, logos, preset names or artwork (in code, comments, docs or
+   tests either) — our brand is the "ST" mark + product name.
 2. **No hard edges**: lines fade at their ends (`st::paint::fadedLine`), panels are rounded, shadows live inside
    component bounds (no dark squares behind rounded corners), nothing pops — things ease (`st::Animated`).
 3. **Use tokens**: colours from `st::Theme::get()`, fonts from `st::fonts::`, icons from `st::icons::`.
