@@ -57,7 +57,9 @@ public:
         setRecessed (true) an arc knob sits in a dark well; the gap between well and disc is the rim zone.
         flat = like arc (same geometry, well and rim), drawn as a flat dark disc with a thin track ring that is open
         at the bottom (the travel), for controls on translucent glass (floating band controls). */
-    enum class Look { classic, ringed, arc, flat };
+    /*  glass = flat's geometry for frosted panels: a dark face with a thin open outline and the value arc just
+        inside it; the range rim is drawn in the knob's own colour with a white marker at its end. */
+    enum class Look { classic, ringed, arc, flat, glass };
 
     Knob (juce::RangedAudioParameter&, juce::UndoManager* = nullptr, const juce::String& label = {});
 
@@ -131,6 +133,9 @@ public:
 
     void showTextEntry();
 
+    /** True while the rim (second parameter) is hovered or dragged. */
+    bool isRimActive() const noexcept { return rimParam != nullptr && (dragging ? dragZone == Zone::rim : hovering && hoverZone == Zone::rim); }
+
 private:
     juce::String label;
     juce::Colour colour;
@@ -163,6 +168,7 @@ private:
 
     void timerCallback() override;
     juce::String getValueText() const;
+    void paintGlass (juce::Graphics&, const Geometry&, float valueAngle, bool rimActive);
     void paintFlat (juce::Graphics&, const Geometry&, float valueAngle, bool rimActive);
 };
 

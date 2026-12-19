@@ -1,4 +1,5 @@
 #include "Knob.cpp"
+#include "FrequencyScale.cpp"
 #include "Controls.cpp"
 #include "Meters.cpp"
 #include "LevelHistoryView.cpp"

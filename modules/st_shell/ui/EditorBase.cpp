@@ -202,7 +202,10 @@ void HeaderBar::paint (juce::Graphics& g)
 
         auto b = juce::Rectangle<float> (10.0f, 0.0f, w - 30.0f, h);
         auto mark = b.removeFromLeft (16.0f).withSizeKeepingCentre (15.0f, 15.0f);
-        g.setGradientFill (juce::ColourGradient (t.accent2, mark.getX(), mark.getY(), t.accent, mark.getRight(), mark.getBottom(), false));
+        if (logoColour.isTransparent())
+            g.setGradientFill (juce::ColourGradient (t.accent2, mark.getX(), mark.getY(), t.accent, mark.getRight(), mark.getBottom(), false));
+        else
+            g.setColour (logoColour);
         const float d = mark.getHeight() * 0.7f;
         g.drawEllipse (juce::Rectangle<float> (d, d).withPosition (mark.getX(), mark.getY()), 1.4f);
         g.drawEllipse (juce::Rectangle<float> (d, d).withPosition (mark.getRight() - d, mark.getBottom() - d), 1.4f);

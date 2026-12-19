@@ -236,7 +236,7 @@ Knob::Geometry Knob::geometry() const
     gm.outerR = gm.R - gm.modW - 1.5f;
     gm.rimW = look == Look::ringed ? gm.outerR * 0.17f : 0.0f;
     gm.discR = gm.outerR - gm.rimW - (look == Look::ringed ? 1.0f : 0.0f);
-    if (look == Look::arc || look == Look::flat)
+    if (look == Look::arc || look == Look::flat || look == Look::glass)
     {
         gm.discR = recessed ? gm.outerR * 0.74f : gm.outerR * 0.96f;
         gm.rimW = gm.outerR - gm.discR;
@@ -335,13 +335,85 @@ void Knob::paintFlat (juce::Graphics& g, const Geometry& gm, float valueA, bool 
     }
 }
 
+void Knob::paintGlass (juce::Graphics& g, const Geometry& gm, float valueA, bool rimActive)
+{
+    const auto& t = Theme::get();
+    const bool enabled = isEnabled();
+    const auto centre = gm.centre;
+    const float discR = gm.discR, outerR = gm.outerR, unit = discR / 34.0f;
+    constexpr float startA = -2.45f, endA = 2.45f;
+    const bool hot = enabled && (hovering || dragging) && ! rimActive;
+    const auto col = enabled ? colour : t.textFaint;
+    auto arc = [&g, centre] (float r, float a0, float a1, float width, juce::PathStrokeType::EndCapStyle cap = juce::PathStrokeType::rounded)
+    {
+        juce::Path p;
+        p.addCentredArc (centre.x, centre.y, r, r, 0.0f, juce::jmin (a0, a1), juce::jmax (a0, a1), true);
+        g.strokePath (p, juce::PathStrokeType (width, juce::PathStrokeType::curved, cap));
+    };
+    auto circle = [centre] (float r) { return juce::Rectangle<float> (2.0f * r, 2.0f * r).withCentre (centre); };
+
+    if (recessed)
+    {
+        g.setColour (juce::Colour (0xff121114).withAlpha (0.62f));
+        g.fillEllipse (circle (outerR));
+        g.setColour (juce::Colours::white.withAlpha (0.1f));
+        g.drawEllipse (circle (outerR - 0.4f), 0.9f);
+
+        if (rimParam != nullptr && rimStyle == RimStyle::range)
+        {
+            const float plain = param.convertFrom0to1 (normValue);
+            auto angleFor = [&] (float off)
+            {
+                const auto& r = param.getNormalisableRange();
+                return startA + (endA - startA) * param.convertTo0to1 (juce::jlimit (r.start, r.end, plain + off));
+            };
+            const float rr = (discR + outerR) * 0.5f, rw = juce::jmax (2.5f, (outerR - discR) * 0.54f);
+            const float aEnd = angleFor (rimParam->convertFrom0to1 (rimNorm));
+            if (rimActive) { g.setColour (juce::Colours::white.withAlpha (0.07f)); arc (rr, startA, endA, rw); }
+            if (std::abs (aEnd - valueA) > 0.005f)
+            {
+                g.setColour (col.interpolatedWith (juce::Colour (0xff19181c), rimActive ? 0.32f : 0.45f));
+                arc (rr, valueA, aEnd, rw);
+            }
+            if (rimActivity && std::abs (rimActivityValue) > 0.02f)
+            {
+                g.setColour (col.interpolatedWith (juce::Colours::white, 0.45f));
+                arc (rr, valueA, angleFor (rimActivityValue), rw * 0.45f);
+            }
+            if (std::abs (aEnd - valueA) > 0.005f)
+            {
+                // the end of the range: the one white mark on the knob
+                const float s = std::sin (aEnd), c = -std::cos (aEnd), r0 = rr - rw * 0.5f + 0.4f, r1 = rr + rw * 0.5f - 0.4f;
+                juce::Path m;
+                m.startNewSubPath (centre.x + r0 * s, centre.y + r0 * c);
+                m.lineTo (centre.x + r1 * s, centre.y + r1 * c);
+                g.setColour (juce::Colour (0xfff1eef6));
+                g.strokePath (m, juce::PathStrokeType (2.4f * unit, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
+        }
+    }
+
+    // face, outline along the travel, value arc just inside it
+    const auto lift = juce::Colours::white.withAlpha (hot ? (dragging ? 0.07f : 0.045f) : 0.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2c2a31).withAlpha (0.94f).overlaidWith (lift), centre.x, centre.y - discR,
+                                             juce::Colour (0xff19181c).withAlpha (0.94f).overlaidWith (lift), centre.x, centre.y + discR, false));
+    g.fillEllipse (circle (discR));
+    g.setColour (juce::Colour (0xff77757f).withAlpha (enabled ? 1.0f : 0.45f));
+    arc (discR - 0.5f, startA, endA, 1.6f * 0.8f);
+    g.setColour (col);
+    const float vr = discR - 6.0f * juce::jmax (0.62f, unit), vw = juce::jmax (1.8f, 3.0f * unit);
+    const float start = bipolar ? 0.0f : startA;
+    const float least = 0.35f / juce::jmax (1.0f, vr);   // a dot at the resting value
+    arc (vr, start, std::abs (valueA - start) < least ? start + least : valueA, vw);
+}
+
 Knob::Zone Knob::zoneAt (juce::Point<float> p) const
 {
     const auto gm = geometry();
     const float d = p.getDistanceFrom (gm.centre);
     if (modSource && modState.active && onModulationDepthDrag && d >= gm.outerR - 0.5f && d <= gm.R + 4.0f)
         return Zone::modDepth;
-    if ((look == Look::ringed || ((look == Look::arc || look == Look::flat) && recessed)) && rimParam != nullptr && d >= gm.discR - 1.0f && d < gm.outerR + (modState.active ? -0.5f : 4.0f))
+    if ((look == Look::ringed || ((look == Look::arc || look == Look::flat || look == Look::glass) && recessed)) && rimParam != nullptr && d >= gm.discR - 1.0f && d < gm.outerR + (modState.active ? -0.5f : 4.0f))
         return Zone::rim;
     return Zone::value;
 }
@@ -513,7 +585,9 @@ void Knob::paint (juce::Graphics& g)
         }
     }
 
-    if (look == Look::flat)
+    if (look == Look::glass)
+        paintGlass (g, gm, valueA, rimActive);
+    else if (look == Look::flat)
         paintFlat (g, gm, valueA, rimActive);
     else if (look == Look::arc)
     {
@@ -605,7 +679,7 @@ void Knob::paint (juce::Graphics& g)
         paint::knobDisc (g, centre, discR, valueA, hovering || dragging);
 
     // Hover: a faint light ring around the disc (FabFilter-style affordance)
-    if ((hovering || dragging) && hoverZone == Zone::value && enabled && look != Look::flat)
+    if ((hovering || dragging) && hoverZone == Zone::value && enabled && look != Look::flat && look != Look::glass)
     {
         g.setColour (juce::Colours::white.withAlpha (dragging ? 0.10f : 0.06f));
         g.drawEllipse (juce::Rectangle<float> ((discR + 2.5f) * 2.0f, (discR + 2.5f) * 2.0f).withCentre (centre), 1.2f);

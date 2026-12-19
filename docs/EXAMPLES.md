@@ -40,7 +40,9 @@ pattern is done in practice.
 | Three phase modes on one engine; latency-aligned detectors and solo | `Source/dsp/Engine.cpp` |
 | Worker thread designing FIRs from parameter atomics, lock-free IR swap | `Source/dsp/FirWorker.cpp` |
 | Interactive EQ display: layered image caching, multi-selection, rubber band, spectrum grab, sketch | `Source/ui/EqDisplay.cpp` |
-| Band island (raised tab, recessed arc knob with dynamic-range rim), dynamics / match popovers | `Source/ui/Panels.cpp` |
+| Band island (arched glass panel, frequency ruler, recessed glass knob with dynamic-range rim, inline dynamics) | `Source/ui/BandIsland.cpp` |
+| Adaptive frequency ruler wired to a display (drags, scrolls and Q edits made elsewhere) and a per-user view setting | `Source/PluginEditor.cpp` (`onBandEdited`, `applyScaleSettings`) |
+| Sessions and presets of released versions checked against the current build | `tests/StateCompat.cpp`, `tests/fixtures/` |
 | Neutral theme override for a plugin | `Source/PluginProcessor.cpp` (constructor) |
 | Response-vs-analog tests per processing mode, UI paint benchmark | `tests/PluginTests.cpp` |
 

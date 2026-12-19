@@ -7,7 +7,7 @@ Everything here is in namespace `st` unless noted. Paths are relative to `module
 | Component | What / how |
 |---|---|
 | `EditorBase (proc, w, h)` | Scaled, resizable editor with cached backdrop, `header`, tooltips, Cmd-Z/Cmd-Shift-Z. Override `layout (body)`; call `relayout()` at the end of your constructor. |
-| `HeaderBar` | Logo tab + text buttons (undo/redo, A/B, Copy, presets, Save, settings). `setProductName`, `extendSettingsMenu`. |
+| `HeaderBar` | Logo tab + text buttons (undo/redo, A/B, Copy, presets, Save, settings). `setProductName`, `setLogoColour` (default: the theme's accents; ST EQ uses white), `extendSettingsMenu`. |
 | `TextPrompt::show (parent, title, text, ok, callback)` | In-window text prompt (preset save); avoids native dialogs in hosts. |
 | `Popover` | Base for floating panels: shadow margin, title + subtitle, × and Esc, click-through margin. Override `layoutContent (contentBounds)` / `paintContent (g)`; use `getHeaderBounds()` for header controls; size with `Popover::totalSize (w, h)`. |
 | `Animated` | `setTarget`, `tick (dt, speed)` → true while moving. Use for every visual transition. |
@@ -21,6 +21,7 @@ Everything here is in namespace `st` unless noted. Paths are relative to `module
 |---|---|
 | `Knob (param, undo, label)` | `setSize (large/medium/small/mini)`, `setLook (classic/ringed/arc)`, `setColour`, `setBipolar`, `setRimParameter (param, label)` (rim becomes a second control), `valueToText`. Modulation via `ModulationBinder`. |
 | `Knob` arc look | `Look::arc`: dark disc with a value arc in the knob colour on the disc face (Pro-style band controls, ST EQ; colour = band colour). `setRecessed (true)` puts it in a dark well; the gap is the rim zone, where `RimStyle::range` draws a thick red span and live activity in yellow. Use `Size::mini` and draw captions yourself when they must overlap the well (ST EQ `BandIsland`). |
+| `Knob` glass look | `Look::glass`: a quiet dark face with a thin open outline and the value arc just inside it; no pointer and no hover ring. With `setRecessed (true)` the rim (`RimStyle::range`) is a band in the knob's colour with a white marker at its end, the only white on the knob. Same geometry as `arc`. ST EQ `BandIsland`. |
 | `Knob` gestures | Default: double-click resets, Cmd-click types a value, Alt-click resets. `Knob::setDoubleClickEntersValue (true)` (once, e.g. in the processor constructor) switches the whole plugin to Pro-style: double-click types, Cmd-click resets (ST EQ). Typed values go through the parameter's parser: `params::parseHz` accepts `1.5k` and note names (`A4`, `C#3+13`), `params::parseDb` (used by `dbAttributes`) accepts `-inf` and amplitude ratios (`2x` = +6 dB, `50%` = -6 dB). |
 | `Knob` rim styles | `setRimStyle (RimStyle::spread)` (default: L/R markers, stereo spread / pan) or `RimStyle::range`: the rim value is an offset in the main parameter's units (dynamic EQ range), drawn as a span from the value; `setRimActivitySource (fn)` adds live activity (e.g. current dynamic gain) in the warning colour. |
 | `Fader` | Vertical slot + pill cap; centre detent for bipolar params. |
@@ -29,6 +30,7 @@ Everything here is in namespace `st` unless noted. Paths are relative to `module
 | `Dropdown` | Choice param. `setGreyStyle`, `setFlatStyle` + `setCaption` (footer), `setShowArrows`, `buildMenu` for categorised menus (uses `showMenu`). |
 | `NumberBox` | Drag-to-edit value; `setFlatStyle` for footer "In 0.0 dB". |
 | `FlatButton` | Text-only button; `setDimmedText (prefix, suffix)`, `setDropdownArrow`. Use `•••` text for popover openers. |
+| `FrequencyScale (frequency, q, undo)` | `ui/FrequencyScale.h`: the adaptive ruler along the arched top of a floating band panel (ST EQ). One ruler, three views that ease into each other: range and Q (at rest, or while Q / gain / dynamics change), fine (small moves) and spectrum (sweeping, constant scrolling), plus notes on top of any of them. Call `setArch` in `resized`, `advance (dt)` every frame and `getSpectrum` for the live spectrum; report edits made elsewhere with `frequencyMoved (px)` (0 = held still) and `edited (Edit)`. `setPreference` pins one view, `setNotes` snaps to semitones, `setSettleOnPeaks`, `setListening`. Automation never switches the view. |
 | `IconButton` | Icon button; `setMinimal` (header style), `setDrawBackground`. |
 | `PillButton` | Small text pill toggle. |
 
@@ -57,7 +59,7 @@ depth drag, context menu), `ModulationTrails` (glow overlay), `ModulationPanel` 
 
 `knobDisc`, `pillHandle`, `greyButton`, `connectorDot`, `lightTrail`, `fadedLine`, `tray`, `glass`, `panel`, `well`,
 `softShadow`, `glowStroke`, `caption`. Icons: `st::icons::draw (g, Icon::..., area, colour)` — includes `pencil`,
-`headphones`, `scissors`, `stereoLink`, `bars`, `chevronsRight`, `chevronsLeft`, `sidechain`, `lock`, `unlock`. Theme token `curve`: the main response curve of
+`headphones`, `scissors`, `stereoLink`, `bars`, `chevronsRight`, `chevronsLeft`, `sidechain`, `lock`, `unlock`, `piano`, `dynamics`, `split`. Theme token `curve`: the main response curve of
 filter / EQ displays.
 
 ## DSP — `dsp/` (`st::dsp::`)
@@ -118,3 +120,8 @@ and menu items. Never write a Mac key name in a string. More in [WINDOWS.md](WIN
 
 Put it in the right layer, register it in the aggregator, use theme tokens, add it to this table, and use it from a
 plugin (or `examples/MinimalPlugin`) so it's compiled and seen.
+
+## Per-user settings — `state/UserSettings.h`
+
+`userSettings::getBool / setBool / getInt / setInt (key, ...)`: preferences of the person, shared by every instance and
+never part of a session or preset (tooltips, frame rate cap, ST EQ's frequency scale view).

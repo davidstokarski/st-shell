@@ -197,6 +197,26 @@ namespace icons
                 p.addEllipse (11.2f, 14.3f, 1.6f, 1.6f);
                 break;
 
+            case Icon::piano:   // three white keys with two black ones
+                p.addRoundedRectangle (4.0f, 5.5f, 16.0f, 13.5f, 1.5f);
+                p.startNewSubPath (9.4f, 6.0f);  p.lineTo (9.4f, 12.5f);
+                p.startNewSubPath (14.6f, 6.0f); p.lineTo (14.6f, 12.5f);
+                p.startNewSubPath (9.4f, 15.0f);  p.lineTo (9.4f, 18.5f);
+                p.startNewSubPath (14.6f, 15.0f); p.lineTo (14.6f, 18.5f);
+                break;
+
+            case Icon::dynamics:   // a compression curve bending at its threshold
+                p.startNewSubPath (4.0f, 19.0f); p.lineTo (11.0f, 11.5f); p.lineTo (20.0f, 11.5f);
+                p.startNewSubPath (7.0f, 4.5f);  p.lineTo (7.0f, 11.0f);
+                p.startNewSubPath (4.6f, 7.2f);  p.lineTo (7.0f, 4.5f); p.lineTo (9.4f, 7.2f);
+                break;
+
+            case Icon::split:   // one path dividing into two
+                p.startNewSubPath (12.0f, 20.0f); p.lineTo (12.0f, 12.5f);
+                p.lineTo (6.0f, 4.5f);
+                p.startNewSubPath (12.0f, 12.5f); p.lineTo (18.0f, 4.5f);
+                break;
+
             case Icon::headphones:
                 p.startNewSubPath (5.0f, 15.0f); p.lineTo (5.0f, 12.0f);
                 p.cubicTo (5.0f, 3.0f, 19.0f, 3.0f, 19.0f, 12.0f); p.lineTo (19.0f, 15.0f);

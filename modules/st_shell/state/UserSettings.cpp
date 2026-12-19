@@ -39,6 +39,20 @@ void setBool (const juce::String& key, bool value)
     f.saveIfNeeded();
 }
 
+int getInt (const juce::String& key, int defaultValue)
+{
+    auto& f = file();
+    f.reload();
+    return f.getIntValue (key, defaultValue);
+}
+
+void setInt (const juce::String& key, int value)
+{
+    auto& f = file();
+    f.setValue (key, value);
+    f.saveIfNeeded();
+}
+
 static std::atomic<int>& frameCapCache() { static std::atomic<int> v { -1 }; return v; }
 
 bool isFrameRateCapped() noexcept

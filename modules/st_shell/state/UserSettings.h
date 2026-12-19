@@ -10,6 +10,8 @@ namespace userSettings
 {
     bool getBool (const juce::String& key, bool defaultValue);
     void setBool (const juce::String& key, bool value);
+    int getInt (const juce::String& key, int defaultValue);
+    void setInt (const juce::String& key, int value);
 
     inline const juce::String showTooltips = "showTooltips";
     inline const juce::String capFrameRate = "capFrameRate";

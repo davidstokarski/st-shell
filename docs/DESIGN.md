@@ -53,10 +53,11 @@ Values and names: `fonts::medium` 11–14 px. Never use the system font directly
 - **Faders** (`st::Fader`): thin dark slot + grey **pill cap** with a centre dash (`paint::pillHandle`).
 - **Buttons**: grey hardware faces (`paint::greyButton`) for things that sit on the control bar (power, style, S/M, ×);
   text-only `st::FlatButton` in header/footer; `•••` flat buttons open popovers.
-- **Band island** (EQ-style plugins, ST EQ `BandIsland`): a lens-shaped glass island whose top edge rises
-  smoothly to a plateau over the recessed hero knob (`Look::arc` + `setRecessed`), arc knobs either side with
-  centre-value labels, small boxed power / × buttons, shape and placement tabs flush with the island's edges.
-  Secondary features expand *in place* (ST EQ: the dynamics tab widens the island) rather than opening a popover.
+- **Band island** (EQ-style plugins, ST EQ `BandIsland`): a floating panel of smoked glass with a gently arched top
+  edge. The arch carries the frequency ruler (`st::FrequencyScale`), which changes view with what the user does;
+  below it a recessed hero knob and smaller ones (`Look::glass`), plain rounded menus and a row of quiet icons.
+  Everything takes the band's colour; white is kept for values, the ruler's grips and the hero knob's range marker.
+  Secondary features expand *in place* (ST EQ: dynamics widen the island) rather than opening a popover.
 - **Display handles**: the same pill caps for draggable band handles; crossovers are dashed lines with small dark
   grip buttons (tent glyph).
 - **Dropdowns**: grey style on the bar, flat "Caption Value ▾" style in the footer. Menus are **native** (`st::showMenu`).

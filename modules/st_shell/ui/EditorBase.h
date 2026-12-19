@@ -36,6 +36,8 @@ public:
     ~HeaderBar() override;
 
     void setProductName (const juce::String& shortName) { product = shortName; repaint(); }
+    /** Colour of the ST mark (default: the theme's accent colours). */
+    void setLogoColour (juce::Colour c) { logoColour = c; repaint(); }
     /** Lets the plugin add its own items to the settings (gear) menu. */
     std::function<void (juce::PopupMenu&)> extendSettingsMenu;
     /** Called when the user picks a UI scale from the settings menu. */
@@ -60,6 +62,7 @@ public:
 private:
     ProcessorBase& proc;
     juce::String product;
+    juce::Colour logoColour;
     IconButton undoButton { icons::Icon::undo, "Undo" }, redoButton { icons::Icon::redo, "Redo" };
     IconButton prevButton { icons::Icon::chevronLeft, "Previous preset" }, nextButton { icons::Icon::chevronRight, "Next preset" };
     FlatButton abButton { "A", "Switch between compare slots A and B" };

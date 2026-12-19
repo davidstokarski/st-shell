@@ -2,6 +2,7 @@
 
 #include "Animation.h"
 #include "Knob.h"
+#include "FrequencyScale.h"
 #include "Controls.h"
 #include "Meters.h"
 #include "LevelHistoryView.h"
