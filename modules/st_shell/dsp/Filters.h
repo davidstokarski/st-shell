@@ -5,7 +5,9 @@
 #include <cmath>
 #include <complex>
 
+#include "../core/Simd.h"
 #include "Utils.h"
+#include "BlockFilter.h"
 
 /*  Filters — general-purpose IIR building blocks.
 
@@ -15,6 +17,10 @@
         same scalar cost as float.
       - Up to kMaxChannels (8) channels of state held inline: prepare() never allocates,
         so every method is real-time safe.
+      - Two channels cost little more than one: process (buffer, ...) and process (left, right, ...) run them side by side.
+        Prefer them to a loop over channels.
+      - process() of a block works four samples per step (BlockFilter.h) and costs a fifth of a loop over processSample():
+        the same filter and state, equal up to the rounding of double arithmetic. Filter blocks wherever you can.
       - Denormals: block-level process() methods install juce::ScopedNoDenormals
         themselves. Per-sample processSample() methods do NOT — call them from inside a
         scope that has juce::ScopedNoDenormals (JUCE's processBlock wrapper usually does,
@@ -72,6 +78,8 @@ public:
     }
 
     void process (float* data, int numSamples, int channel) noexcept;
+    /** Channels 0 and 1 together. */
+    void process (float* left, float* right, int numSamples) noexcept;
     void process (juce::AudioBuffer<float>& buffer, int numSamples) noexcept;
 
     /** Complex response of an RBJ design at evalHz (for UI drawing; any thread). */
@@ -87,6 +95,7 @@ public:
     }
 
 private:
+    BlockSection section() const noexcept;
     BiquadCoeffs coeffs;
     std::array<double, kMaxChannels> s1 {}, s2 {};
     int numCh = 2;
@@ -154,6 +163,8 @@ public:
     }
 
     void process (float* data, int numSamples, int channel) noexcept;
+    /** Channels 0 and 1 together. */
+    void process (float* left, float* right, int numSamples) noexcept;
     void process (juce::AudioBuffer<float>& buffer, int numSamples) noexcept;
 
     static std::complex<double> getResponse (SvfMode mode, double sampleRate, double freq, double q,
@@ -181,11 +192,41 @@ private:
         s2 = 2.0 * v2 - s2;
     }
 
+    BlockSection section() const noexcept;
     SvfCoeffs c;
     std::array<double, kMaxChannels> ic1 {}, ic2 {};
     double fs = 44100.0, cutoff = 1000.0, reso = 0.7071067811865476, gain = 0.0;
     SvfMode mode = SvfMode::lowPass;
     int numCh = 2;
+    friend struct SvfPair;
+};
+
+/** Channels 0 and 1 of an Svf taken out of it for a sample loop (a feedback path, say), side by side: the same numbers as
+    processSample (0, ...) and processSample (1, ...). Put the state back with store() afterwards. */
+struct SvfPair
+{
+    explicit SvfPair (const Svf& f) noexcept
+        : a1 (pair (f.c.a1)), a2 (pair (f.c.a2)), a3 (pair (f.c.a3)), m0 (pair (f.c.m0)), m1 (pair (f.c.m1)), m2 (pair (f.c.m2)),
+          s1 (pair (f.ic1[0], f.ic1[1])), s2 (pair (f.ic2[0], f.ic2[1])) {}
+
+    Double2 tick (Double2 x) noexcept
+    {
+        const Double2 two = pair (2.0);
+        const Double2 v3 = x - s2;
+        const Double2 v1 = a1 * s1 + a2 * v3;
+        const Double2 v2 = s2 + a2 * s1 + a3 * v3;
+        s1 = two * v1 - s1;
+        s2 = two * v2 - s2;
+        return m0 * x + m1 * v1 + m2 * v2;
+    }
+
+    void store (Svf& f, int numChannels = 2) const noexcept
+    {
+        f.ic1[0] = first (s1); f.ic2[0] = first (s2);
+        if (numChannels > 1) { f.ic1[1] = second (s1); f.ic2[1] = second (s2); }
+    }
+
+    Double2 a1, a2, a3, m0, m1, m2, s1, s2;
 };
 
 //==============================================================================
@@ -231,11 +272,14 @@ public:
     }
 
     void process (float* data, int numSamples, int channel) noexcept;
+    /** Channels 0 and 1 together. */
+    void process (float* left, float* right, int numSamples) noexcept;
     void process (juce::AudioBuffer<float>& buffer, int numSamples) noexcept;
 
     static std::complex<double> getResponse (OnePoleType type, double sampleRate, double cutoffHz, double evalHz) noexcept;
 
 private:
+    BlockPole pole() const noexcept;
     std::array<double, kMaxChannels> state {};
     double fs = 44100.0, cutoff = 1000.0, G = 0.0;
     OnePoleType type = OnePoleType::lowPass;
@@ -255,6 +299,8 @@ public:
     void reset() noexcept                              { filter.reset(); }
     void setCutoff (double hz) noexcept                { filter.setCutoff (hz); }
     float processSample (int channel, float x) noexcept { return filter.processSample (channel, x); }
+    void process (float* data, int numSamples, int channel) noexcept { filter.process (data, numSamples, channel); }
+    void process (float* left, float* right, int numSamples) noexcept { filter.process (left, right, numSamples); }
     void process (juce::AudioBuffer<float>& buffer, int numSamples) noexcept { filter.process (buffer, numSamples); }
 
 private:

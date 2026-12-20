@@ -83,9 +83,13 @@ private:
     };
     static float curveGainDb (float x, const Curve& c) noexcept;
     Curve currentCurve() const noexcept;
+    static float blockGainDb (float x, const Curve& c) noexcept;
     void updateBallistics() noexcept;
+    void processSteady (float* const* out, const float* const* det, int chans, int numSamples, float* lastGain) noexcept;
 
     enum { sDownT, sDownSlope, sUpT, sUpSlope, sKnee, sMaxUp, sDepth, sLink, sBlend, kNumSmoothers };
+
+    static constexpr int kPiece = 128;   // samples worked on at a time while no setting moves
 
     Params params;
     std::array<LinearSmoother, kNumSmoothers> smoothers;

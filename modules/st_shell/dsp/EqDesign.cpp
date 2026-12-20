@@ -580,6 +580,14 @@ void EqCascade::setDesign (const eq::Digital& d, bool glide) noexcept
     }
 }
 
+namespace
+{
+    BlockSection blockSection (const BiquadCoeffs& k) noexcept
+    {
+        return { -k.a1, 1.0, -k.a2, 0.0, k.b1 - k.a1 * k.b0, k.b2 - k.a2 * k.b0, 1.0, 0.0, k.b0 };
+    }
+}
+
 void EqCascade::process (int ch, float* data, int n) noexcept
 {
     const int ns = target.numSections;
@@ -593,36 +601,66 @@ void EqCascade::process (int ch, float* data, int n) noexcept
 
         if (! ramping)
         {
-            const double b0 = t.b0, b1 = t.b1, b2 = t.b2, a1 = t.a1, a2 = t.a2;
-            for (int i = 0; i < n; ++i)
-            {
-                const double x = data[i];
-                const double y = b0 * x + z1;
-                z1 = b1 * x - a1 * y + z2;
-                z2 = b2 * x - a2 * y;
-                data[i] = (float) y;
-            }
+            blockSection (t).process (z[0], z[1], data, n);
+            continue;
         }
-        else
+
+        const auto& c = current.sections[(size_t) s];
+        const double inv = 1.0 / (double) n;
+        const double db0 = (t.b0 - c.b0) * inv, db1 = (t.b1 - c.b1) * inv, db2 = (t.b2 - c.b2) * inv;
+        const double da1 = (t.a1 - c.a1) * inv, da2 = (t.a2 - c.a2) * inv;
+        double b0 = c.b0, b1 = c.b1, b2 = c.b2, a1 = c.a1, a2 = c.a2;
+        for (int i = 0; i < n; ++i)
         {
-            const auto& c = current.sections[(size_t) s];
-            const double inv = 1.0 / (double) n;
-            const double db0 = (t.b0 - c.b0) * inv, db1 = (t.b1 - c.b1) * inv, db2 = (t.b2 - c.b2) * inv;
-            const double da1 = (t.a1 - c.a1) * inv, da2 = (t.a2 - c.a2) * inv;
-            double b0 = c.b0, b1 = c.b1, b2 = c.b2, a1 = c.a1, a2 = c.a2;
-            for (int i = 0; i < n; ++i)
-            {
-                b0 += db0; b1 += db1; b2 += db2; a1 += da1; a2 += da2;
-                const double x = data[i];
-                const double y = b0 * x + z1;
-                z1 = b1 * x - a1 * y + z2;
-                z2 = b2 * x - a2 * y;
-                data[i] = (float) y;
-            }
+            b0 += db0; b1 += db1; b2 += db2; a1 += da1; a2 += da2;
+            const double x = data[i];
+            const double y = b0 * x + z1;
+            z1 = b1 * x - a1 * y + z2;
+            z2 = b2 * x - a2 * y;
+            data[i] = (float) y;
         }
 
         z[0] = flushDenormal (z1);
         z[1] = flushDenormal (z2);
+    }
+}
+
+void EqCascade::process (float* left, float* right, int n) noexcept
+{
+    const int ns = target.numSections;
+    if (ns == 0 || n <= 0) return;
+
+    for (int s = 0; s < ns; ++s)
+    {
+        auto& l = state[(size_t) (s * kMaxChannels)];
+        auto& r = state[(size_t) (s * kMaxChannels + 1)];
+        const auto& t = target.sections[(size_t) s];
+        if (! ramping)
+        {
+            double* const first[] { &l[0], &r[0] };
+            double* const second[] { &l[1], &r[1] };
+            float* const x[] { left, right };
+            blockSection (t).process<2> (first, second, x, n);
+            continue;
+        }
+        Double2 z1 = pair (l[0], r[0]), z2 = pair (l[1], r[1]);
+        const auto& c = current.sections[(size_t) s];
+        const double inv = 1.0 / (double) n;
+        const Double2 db0 = pair ((t.b0 - c.b0) * inv), db1 = pair ((t.b1 - c.b1) * inv), db2 = pair ((t.b2 - c.b2) * inv);
+        const Double2 da1 = pair ((t.a1 - c.a1) * inv), da2 = pair ((t.a2 - c.a2) * inv);
+        Double2 b0 = pair (c.b0), b1 = pair (c.b1), b2 = pair (c.b2), a1 = pair (c.a1), a2 = pair (c.a2);
+        for (int i = 0; i < n; ++i)
+        {
+            b0 += db0; b1 += db1; b2 += db2; a1 += da1; a2 += da2;
+            const Double2 x = pair (left[i], right[i]);
+            const Double2 y = b0 * x + z1;
+            z1 = b1 * x - a1 * y + z2;
+            z2 = b2 * x - a2 * y;
+            left[i] = (float) first (y);
+            right[i] = (float) second (y);
+        }
+        l = { flushDenormal (first (z1)), flushDenormal (first (z2)) };
+        r = { flushDenormal (second (z1)), flushDenormal (second (z2)) };
     }
 }
 

@@ -62,6 +62,30 @@ public:
         return getEnvelope (channel);
     }
 
+    /** The same for channels 0 and 1 together. Returns the higher of their envelopes at block end. */
+    float processBlock (const float* left, const float* right, int numSamples) noexcept
+    {
+        float m0 = msEnv[0], m1 = msEnv[1], e0 = env[0], e1 = env[1];
+        const float att = attCoeff, rel = relCoeff, rms = rmsCoeff, blend = rmsBlend;
+        auto step = [=] (float x, float& m, float& e)
+        {
+            m += rms * (x * x - m);
+            m = m < 1.0e-30f ? 0.0f : m;
+            const float a = std::abs (x);
+            const float d = blend > 0.0f ? a + blend * (std::sqrt (m) - a) : a;
+            e += (d > e ? att : rel) * (d - e);
+            e = e < 1.0e-15f ? 0.0f : e;
+        };
+        for (int i = 0; i < numSamples; ++i)
+        {
+            step (left[i], m0, e0);
+            step (right[i], m1, e1);
+        }
+        msEnv[0] = m0; msEnv[1] = m1;
+        env[0] = e0; env[1] = e1;
+        return std::max (e0, e1);
+    }
+
     /** Per-block, optionally writing the per-sample envelope into envOut (may be nullptr). */
     void processBlock (int channel, const float* samples, float* envOut, int numSamples) noexcept
     {

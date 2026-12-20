@@ -2,6 +2,8 @@
 
 #include <bit>
 #include <complex>
+#include <cstring>
+#include <limits>
 
 namespace st::dsp
 {
@@ -15,6 +17,8 @@ constexpr int kErDiff = 2;
 constexpr int kSpringLoops = 3;
 constexpr int kSpringSections = 48;
 constexpr int kCtl = 16;                     // control-rate block (base-rate samples)
+constexpr int kRow = kCtl + 4;               // a block of samples, with room for a last group of four
+constexpr int kGuard = 32;                   // the first samples of every delay buffer once more behind its end
 constexpr float kRt60Exp = 9.965784285f;     // log2(1000): g = 2^(-kRt60Exp * delay / (T * fs))
 constexpr float kInputSilence = 3.0e-6f;     // ~ -110 dBFS
 constexpr float kOutputSilence = 3.16e-5f;   // -90 dBFS
@@ -182,6 +186,49 @@ inline float readLinear (const float* buf, int mask, int idx, float delay) noexc
     return a + f * (b - a);
 }
 
+/*  The network runs a block at a time, one stage after the other: every delay in it is longer than a block (a block is cut
+    up where one is not), so nothing a stage reads has been written in the same block. All arithmetic is that of the plain
+    sample-by-sample loop, in the same order, four samples or four lines at once.
+
+    Every ring buffer carries its first kGuard samples again behind its end, so that a block is read and written without
+    looking at the wrap; mirror() keeps that copy up to date after `count` samples have been written from `pos` on. */
+inline void mirror (float* buf, int size, int pos, int count) noexcept
+{
+    if (pos < kGuard)       std::copy_n (buf + pos, std::min (count, kGuard - pos), buf + size + pos);
+    if (pos + count > size) std::copy_n (buf + size, pos + count - size, buf);
+}
+
+/** One Schroeder allpass over a block; g: its gain, sample by sample. */
+inline void allpassBlock (float* buf, int size, int pos, int len, const float* g, float* x, int n) noexcept
+{
+    const int mask = size - 1;
+    for (int done = 0; done < n;)
+    {
+        const int m = std::min (n - done, len), wr = (pos + done) & mask;
+        const float* rd = buf + ((pos + done - len) & mask);
+        float* w = buf + wr;
+        int s = 0;
+        for (; s + 4 <= m; s += 4)
+        {
+            const Float4 gain = load4 (g + s), dd = load4 (rd + s);
+            const Float4 v = load4 (x + s) - gain * dd;
+            store4 (w + s, v);
+            store4 (x + s, gain * v + dd);
+        }
+        for (; s < m; ++s)
+        {
+            const float dd = rd[s];
+            const float v = x[s] - g[s] * dd;
+            w[s] = v;
+            x[s] = g[s] * v + dd;
+        }
+        mirror (buf, size, wr, m);
+        done += m;
+        g += m;
+        x += m;
+    }
+}
+
 /** 4-point Hermite read; wp = index the current sample will be written to (not yet written), delay >= 2. */
 inline float readHermite (const float* buf, int mask, int wp, float delay) noexcept
 {
@@ -273,7 +320,7 @@ struct Reverb::Slot
     // Spring
     std::vector<float> springLine, springRing;
     int springSize = 1, springMask = 0, springWp = 0;
-    int ringSize = 1, ringMask = 0, ringPos = 0, springK = 1;
+    int ringSize = 1, springK = 1;
     float springNominal[kSpringLoops] {}, springCur[kSpringLoops] {}, springInc[kSpringLoops] {};
     float springA[kSpringLoops] {}, springG[kSpringLoops] {}, springLp[kSpringLoops] {};
     // In-loop 2-pole Butterworth LP (TPT SVF) just above the dispersion corner: tames the
@@ -323,7 +370,7 @@ struct Reverb::Slot
             const int size = nextPow2 (ms (maxLine[i] * 1.03f + maxMod * 1.5f) + 16);
             lineOffset[i] = total;
             lineMask[i] = size - 1;
-            total += size;
+            total += size + kGuard;
             largest = std::max (largest, size);
         }
         wpMask = largest - 1;
@@ -331,22 +378,21 @@ struct Reverb::Slot
 
         apSize = nextPow2 (ms (maxAp * 1.12f) + 4);
         apMask = apSize - 1;
-        apBuf.assign ((size_t) (kLines * apSize), 0.0f);
+        apBuf.assign ((size_t) (kLines * (apSize + kGuard)), 0.0f);
 
         diffSize = nextPow2 (ms (maxDiff * 1.2f) + 4);
         diffMask = diffSize - 1;
-        diffBuf.assign ((size_t) (2 * kMaxDiff * diffSize), 0.0f);
+        diffBuf.assign ((size_t) (2 * kMaxDiff * (diffSize + kGuard)), 0.0f);
 
         erSize = nextPow2 (ms (6.0f) + 4);
         erMask = erSize - 1;
-        erBuf.assign ((size_t) (2 * kErDiff * erSize), 0.0f);
+        erBuf.assign ((size_t) (2 * kErDiff * (erSize + kGuard)), 0.0f);
 
         springSize = nextPow2 (ms (maxSpring * 1.12f + 1.0f) + 16);
         springMask = springSize - 1;
         springLine.assign ((size_t) (kSpringLoops * springSize), 0.0f);
         springK = std::max (1, (int) std::lround (fs / (2.0 * kSpringFcHz)));
-        ringSize = nextPow2 (springK + 1);
-        ringMask = ringSize - 1;
+        ringSize = std::max (16, springK);
         springRing.assign ((size_t) (kSpringLoops * kSpringSections * ringSize), 0.0f);
 
         lowCut.prepare (fs, 2);
@@ -661,117 +707,277 @@ struct Reverb::Slot
     }
 
     //--------------------------------------------------------------------------
-    inline void fdnTick (float inL, float inR, float& yL, float& yR) noexcept
+    /** The 16-line network over a block (n <= kCtl); the arrays have kRow entries. */
+    void processLines (const float* inL, const float* inR, float* yL, float* yR, int n) noexcept
     {
-        float y[kLines];
-        for (int i = 0; i < kLines; ++i)
+        // where every line is read: ramp and LFO, all lines side by side
+        alignas (16) float byTime[kRow][kLines], delays[kLines][kRow];
         {
-            curDelay[i] += delayInc[i];
-            const float dly = std::max (3.0f, curDelay[i] + modDepth[i] * lfoS[i]);
-            y[i] = readHermite (lineBuf.data() + lineOffset[i], lineMask[i], wp, dly);
-        }
-        for (int i = 0; i < kLines; ++i)
-        {
-            const float s = lfoS[i] * lfoCw[i] + lfoC[i] * lfoSw[i];
-            lfoC[i] = lfoC[i] * lfoCw[i] - lfoS[i] * lfoSw[i];
-            lfoS[i] = s;
-        }
-        float oL = 0.0f, oR = 0.0f;
-        for (int i = 0; i < kLines; ++i)
-        {
-            oL += outL[i] * y[i];
-            oR += outR[i] * y[i];
-        }
-        yL = oL;
-        yR = oR;
-
-        // In-loop allpass + 3-band decay
-        float z[kLines];
-        for (int i = 0; i < kLines; ++i)
-        {
-            float* ap = apBuf.data() + i * apSize;
-            const float dd = ap[(apPos - apLen[i]) & apMask];
-            const float w = y[i] - apG * dd;
-            ap[apPos] = w;
-            const float x = apG * w + dd;
-
-            const float v1 = (x - s1[i]) * G1;
-            const float lp1 = v1 + s1[i];
-            s1[i] = lp1 + v1;
-            const float a = gMid[i] * x + gLowDiff[i] * lp1;
-
-            const float v2 = (a - s2[i]) * G2;
-            const float lp2 = v2 + s2[i];
-            s2[i] = lp2 + v2;
-            z[i] = hiR[i] * a + hiRc[i] * lp2;
-        }
-        apPos = (apPos + 1) & apMask;
-
-        // Fast Walsh-Hadamard transform (16)
-        for (int h = 1; h < kLines; h <<= 1)
-            for (int i = 0; i < kLines; i += h << 1)
-                for (int j = i; j < i + h; ++j)
+            constexpr int groups = kLines / 4;
+            Float4 cur[groups], inc[groups], depth[groups], S[groups], C[groups], cw[groups], sw[groups];
+            for (int g = 0; g < groups; ++g)
+            {
+                cur[g] = load4 (curDelay + 4 * g);  inc[g] = load4 (delayInc + 4 * g);  depth[g] = load4 (modDepth + 4 * g);
+                S[g] = load4 (lfoS + 4 * g);        C[g] = load4 (lfoC + 4 * g);
+                cw[g] = load4 (lfoCw + 4 * g);      sw[g] = load4 (lfoSw + 4 * g);
+            }
+            const Float4 least = four (3.0f);
+            for (int s = 0; s < n; ++s)
+                for (int g = 0; g < groups; ++g)
                 {
-                    const float a = z[j], b = z[j + h];
-                    z[j] = a + b;
-                    z[j + h] = a - b;
+                    cur[g] += inc[g];
+                    store4 (byTime[s] + 4 * g, larger (least, cur[g] + depth[g] * S[g]));
+                    const Float4 next = S[g] * cw[g] + C[g] * sw[g];
+                    C[g] = C[g] * cw[g] - S[g] * sw[g];
+                    S[g] = next;
                 }
-
-        for (int i = 0; i < kLines; ++i)
-        {
-            const int dst = perm[i];
-            const float in = (dst & 1) ? inR : inL;
-            lineBuf[(size_t) (lineOffset[dst] + (wp & lineMask[dst]))] = z[i] * mixSign[i] + inj[dst] * in;
+            for (int g = 0; g < groups; ++g)
+            {
+                store4 (curDelay + 4 * g, cur[g]);
+                store4 (lfoS + 4 * g, S[g]);
+                store4 (lfoC + 4 * g, C[g]);
+            }
+            for (int s = n; (s & 3) != 0; ++s) std::copy_n (byTime[n - 1], kLines, byTime[s]);
         }
-        wp = (wp + 1) & wpMask;
+        float lowest[kLines], highest[kLines], shortest = 1.0e9f;
+        for (int g = 0; g < kLines; g += 4)
+        {
+            Float4 most = load4 (byTime[0] + g), fewest = most;
+            for (int s = 0; s < n; s += 4)
+            {
+                Float4 a = load4 (byTime[s] + g), b = load4 (byTime[s + 1] + g), c = load4 (byTime[s + 2] + g), d = load4 (byTime[s + 3] + g);
+                most = larger (larger (larger (most, a), b), larger (c, d));
+                fewest = smaller (smaller (smaller (fewest, a), b), smaller (c, d));
+                transpose (a, b, c, d);
+                store4 (delays[g] + s, a);
+                store4 (delays[g + 1] + s, b);
+                store4 (delays[g + 2] + s, c);
+                store4 (delays[g + 3] + s, d);
+            }
+            store4 (lowest + g, fewest);
+            store4 (highest + g, most);
+        }
+        for (float d : lowest) shortest = std::min (shortest, d);
+
+        // the newest sample a read needs is one behind the delay: longer blocks than this would read what they write
+        const int most = std::max (1, (int) shortest - 1);
+        for (int done = 0; done < n;)
+        {
+            const int m = std::min (n - done, most);
+            runLines (delays, lowest, highest, done, inL + done, inR + done, yL + done, yR + done, m);
+            done += m;
+        }
     }
 
-    inline void springTick (float in, float& yL, float& yR) noexcept
+    void runLines (const float (&delays)[kLines][kRow], const float* lowest, const float* highest, int from,
+                   const float* inL, const float* inR, float* yL, float* yR, int m) noexcept
     {
-        float y[kSpringLoops];
-        for (int i = 0; i < kSpringLoops; ++i)
-        {
-            springCur[i] += springInc[i];
-            const float dly = std::max (3.0f, springCur[i] + springMod * springLfoS[i]);
-            y[i] = readHermite (springLine.data() + i * springSize, springMask, springWp, dly);
-            const float s = springLfoS[i] * springLfoCw[i] + springLfoC[i] * springLfoSw[i];
-            springLfoC[i] = springLfoC[i] * springLfoCw[i] - springLfoS[i] * springLfoSw[i];
-            springLfoS[i] = s;
-        }
-        const float sum = (2.0f / 3.0f) * (y[0] + y[1] + y[2]); // 3x3 Householder coupling
-        float out[kSpringLoops];
-        const int rd = (ringPos - springK) & ringMask;
-        for (int i = 0; i < kSpringLoops; ++i)
-        {
-            const float fb = y[i] - sum;
-            const float v = (fb - springLp[i]) * springGLp;
-            const float lp = v + springLp[i];
-            springLp[i] = lp + v;
-            const float sh = springR * fb + (1.0f - springR) * lp; // high-shelf damping
-            const float v3 = sh - fcS2[i];
-            const float v1 = fcA1 * fcS1[i] + fcA2 * v3;
-            const float lp2 = fcS2[i] + fcA2 * fcS1[i] + fcA3 * v3;
-            fcS1[i] = 2.0f * v1 - fcS1[i];
-            fcS2[i] = 2.0f * lp2 - fcS2[i];
-            float u = 0.55f * in + springG[i] * lp2;
+        alignas (16) float x[kLines][kRow], gains[kRow];
+        const int rounded = (m + 3) & ~3;
+        std::fill (std::begin (gains), std::end (gains), apG);
 
-            // Dispersion: cascade of "stretched" first-order allpasses (a + z^-K) / (1 + a z^-K).
-            const float a = springA[i];
-            float* ring = springRing.data() + (size_t) (i * kSpringSections * ringSize);
-            for (int s = 0; s < kSpringSections; ++s, ring += ringSize)
+        // the lines' outputs
+        for (int i = 0; i < kLines; ++i)
+        {
+            const float* buf = lineBuf.data() + lineOffset[i];
+            const int mask = lineMask[i];
+            const float* delay = delays[i] + from;
+            float* y = x[i];
+            const int whole = (int) lowest[i];
+            if (highest[i] < (float) (whole + 1))
             {
-                const float dd = ring[rd];
-                const float w = u - a * dd;
-                ring[ringPos] = w;
-                u = a * w + dd;
+                // the same whole part all through the block
+                const float* p = buf + ((wp - whole - 2) & mask);
+                const Float4 base = four ((float) whole), half = four (0.5f), two = four (2.0f), twoAndHalf = four (2.5f), oneAndHalf = four (1.5f);
+                for (int s = 0; s < rounded; s += 4)
+                {
+                    const Float4 f = load4 (delay + s) - base;
+                    const Float4 xm1 = load4 (p + s + 3), x0 = load4 (p + s + 2), x1 = load4 (p + s + 1), x2 = load4 (p + s);
+                    const Float4 c1 = half * (x1 - xm1);
+                    const Float4 c2 = xm1 - twoAndHalf * x0 + two * x1 - half * x2;
+                    const Float4 c3 = half * (x2 - xm1) + oneAndHalf * (x0 - x1);
+                    store4 (y + s, ((c3 * f + c2) * f + c1) * f + x0);
+                }
             }
-            springLine[(size_t) (i * springSize + springWp)] = u;
-            out[i] = u;
+            else
+                for (int s = 0; s < m; ++s) y[s] = readHermite (buf, mask, wp + s, delay[s]);
         }
-        ringPos = (ringPos + 1) & ringMask;
-        springWp = (springWp + 1) & springMask;
-        yL = 0.8f * out[0] + 0.45f * out[2];
-        yR = 0.8f * out[1] + 0.45f * out[2];
+
+        Float4 sumL[kCtl / 4], sumR[kCtl / 4];
+        for (int t = 0; t < rounded / 4; ++t) sumL[t] = sumR[t] = four (0.0f);
+        for (int i = 0; i < kLines; ++i)
+        {
+            const Float4 toL = four (outL[i]), toR = four (outR[i]);
+            for (int t = 0; t < rounded / 4; ++t)
+            {
+                const Float4 y = load4 (x[i] + 4 * t);
+                sumL[t] += toL * y;
+                sumR[t] += toR * y;
+            }
+        }
+        alignas (16) float left[kRow], right[kRow];
+        for (int t = 0; t < rounded / 4; ++t)
+        {
+            store4 (left + 4 * t, sumL[t]);
+            store4 (right + 4 * t, sumR[t]);
+        }
+        std::copy_n (left, m, yL);
+        std::copy_n (right, m, yR);
+
+        // in-loop allpasses
+        for (int i = 0; i < kLines; ++i)
+            allpassBlock (apBuf.data() + (size_t) (i * (apSize + kGuard)), apSize, apPos, apLen[i], gains, x[i], m);
+        apPos = (apPos + m) & apMask;
+
+        // 3-band decay: along the time, so four lines side by side
+        for (int g = 0; g < kLines; g += 4)
+        {
+            Float4 z1 = load4 (s1 + g), z2 = load4 (s2 + g);
+            const Float4 k1 = four (G1), k2 = four (G2), mid = load4 (gMid + g), low = load4 (gLowDiff + g), dry = load4 (hiR + g), wet = load4 (hiRc + g);
+            for (int s = 0; s < m; s += 4)
+            {
+                Float4 v[4] { load4 (x[g] + s), load4 (x[g + 1] + s), load4 (x[g + 2] + s), load4 (x[g + 3] + s) };
+                transpose (v[0], v[1], v[2], v[3]);
+                for (int k = 0; k < std::min (4, m - s); ++k)
+                {
+                    const Float4 v1 = (v[k] - z1) * k1;
+                    const Float4 lp1 = v1 + z1;
+                    z1 = lp1 + v1;
+                    const Float4 a = mid * v[k] + low * lp1;
+                    const Float4 v2 = (a - z2) * k2;
+                    const Float4 lp2 = v2 + z2;
+                    z2 = lp2 + v2;
+                    v[k] = dry * a + wet * lp2;
+                }
+                transpose (v[0], v[1], v[2], v[3]);
+                for (int k = 0; k < 4; ++k) store4 (x[g + k] + s, v[k]);
+            }
+            store4 (s1 + g, z1);
+            store4 (s2 + g, z2);
+        }
+
+        // mixing (fast Walsh-Hadamard transform of 16) and back into the lines
+        for (int s = 0; s < m; s += 4)
+        {
+            Float4 z[kLines];
+            for (int i = 0; i < kLines; ++i) z[i] = load4 (x[i] + s);
+            for (int h = 1; h < kLines; h <<= 1)
+                for (int i = 0; i < kLines; i += h << 1)
+                    for (int j = i; j < i + h; ++j)
+                    {
+                        const Float4 a = z[j], b = z[j + h];
+                        z[j] = a + b;
+                        z[j + h] = a - b;
+                    }
+            const Float4 in[2] { load4 (inL + s), load4 (inR + s) };
+            for (int i = 0; i < kLines; ++i)
+            {
+                const int dst = perm[i];
+                store4 (x[dst] + s, z[i] * four (mixSign[i]) + four (inj[dst]) * in[dst & 1]);
+            }
+        }
+        for (int i = 0; i < kLines; ++i)
+        {
+            float* buf = lineBuf.data() + lineOffset[i];
+            const int pos = wp & lineMask[i];
+            if (m == kCtl) std::memcpy (buf + pos, x[i], kCtl * sizeof (float));
+            else           std::copy_n (x[i], m, buf + pos);
+            mirror (buf, lineMask[i] + 1, pos, m);
+        }
+        wp = (wp + m) & wpMask;
+    }
+
+    /** The three springs over a block (n <= kCtl). Every section of the dispersion chain looks springK samples back, so the
+        chain runs section by section over that many samples at a time. */
+    void processSprings (const float* in, float* yL, float* yR, int n) noexcept
+    {
+        constexpr int kMost = 16;
+        for (int done = 0; done < n;)
+        {
+            const int m = std::min ({ n - done, springK, kMost });
+            alignas (16) float u[kSpringLoops][kMost + 4];
+            for (int s = 0; s < m; ++s)
+            {
+                float y[kSpringLoops];
+                for (int i = 0; i < kSpringLoops; ++i)
+                {
+                    springCur[i] += springInc[i];
+                    const float dly = std::max (3.0f, springCur[i] + springMod * springLfoS[i]);
+                    y[i] = readHermite (springLine.data() + i * springSize, springMask, springWp + s, dly);
+                    const float next = springLfoS[i] * springLfoCw[i] + springLfoC[i] * springLfoSw[i];
+                    springLfoC[i] = springLfoC[i] * springLfoCw[i] - springLfoS[i] * springLfoSw[i];
+                    springLfoS[i] = next;
+                }
+                const float sum = (2.0f / 3.0f) * (y[0] + y[1] + y[2]); // 3x3 Householder coupling
+                for (int i = 0; i < kSpringLoops; ++i)
+                {
+                    const float fb = y[i] - sum;
+                    const float v = (fb - springLp[i]) * springGLp;
+                    const float lp = v + springLp[i];
+                    springLp[i] = lp + v;
+                    const float sh = springR * fb + (1.0f - springR) * lp; // high-shelf damping
+                    const float v3 = sh - fcS2[i];
+                    const float v1 = fcA1 * fcS1[i] + fcA2 * v3;
+                    const float lp2 = fcS2[i] + fcA2 * fcS1[i] + fcA3 * v3;
+                    fcS1[i] = 2.0f * v1 - fcS1[i];
+                    fcS2[i] = 2.0f * lp2 - fcS2[i];
+                    u[i][s] = 0.55f * in[done + s] + springG[i] * lp2;
+                }
+            }
+            // Dispersion: cascade of "stretched" first-order allpasses (a + z^-K) / (1 + a z^-K). past[0..K): the last K
+            // inputs of a section's delay, oldest first.
+            for (int i = 0; i < kSpringLoops; ++i)
+            {
+                float* past = springRing.data() + (size_t) (i * kSpringSections * ringSize);
+                if (springK <= 8)
+                {
+                    const Float4 a = four (springA[i]);
+                    Float4 x0 = load4 (u[i]), x1 = load4 (u[i] + 4);
+                    for (int s = 0; s < kSpringSections; ++s, past += ringSize)
+                    {
+                        const Float4 d0 = load4 (past), d1 = load4 (past + 4);
+                        const Float4 w0 = x0 - a * d0, w1 = x1 - a * d1;
+                        if (m < springK)
+                        {
+                            const Float4 p0 = load4 (past + m), p1 = load4 (past + m + 4);
+                            store4 (past, p0);
+                            store4 (past + 4, p1);
+                        }
+                        store4 (past + springK - m, w0);
+                        store4 (past + springK - m + 4, w1);
+                        x0 = a * w0 + d0;
+                        x1 = a * w1 + d1;
+                    }
+                    store4 (u[i], x0);
+                    store4 (u[i] + 4, x1);
+                }
+                else
+                {
+                    const float a = springA[i];
+                    float* x = u[i];
+                    for (int s = 0; s < kSpringSections; ++s, past += ringSize)
+                    {
+                        float w[kMost];
+                        for (int t = 0; t < m; ++t)
+                        {
+                            w[t] = x[t] - a * past[t];
+                            x[t] = a * w[t] + past[t];
+                        }
+                        std::copy (past + m, past + springK, past);
+                        std::copy (w, w + m, past + springK - m);
+                    }
+                }
+            }
+            for (int s = 0; s < m; ++s)
+            {
+                for (int i = 0; i < kSpringLoops; ++i)
+                    springLine[(size_t) (i * springSize + springWp)] = u[i][s];
+                springWp = (springWp + 1) & springMask;
+                yL[done + s] = 0.8f * u[0][s] + 0.45f * u[2][s];
+                yR[done + s] = 0.8f * u[1][s] + 0.45f * u[2][s];
+            }
+            done += m;
+        }
     }
 
     //--------------------------------------------------------------------------
@@ -789,123 +995,149 @@ struct Reverb::Slot
         const float wInc = (w1 - w0) * invN;
         const bool hasEr = nTaps > 0;
         const float erOut = d.erOut, erToLate = d.erToLate, directToLate = d.directToLate;
-        float peak = 0.0f;
 
-        for (int s = 0; s < n; ++s)
+        // Input: the predelayed signal and the early reflections
+        alignas (16) float dL[kRow] {}, dR[kRow] {}, eL[kRow] {}, eR[kRow] {};
+        if (inSteps > 0 || inGain > 0.0f)
         {
-            const float pd = c.pdStart + pdInc * (float) s;
-            const float sc = sc0 + scInc * (float) s;
-            const int hi = hIdx + s;
-
-            if (inSteps > 0)
+            if (juce::exactlyEqual (pdInc, 0.0f) && juce::exactlyEqual (scInc, 0.0f))
             {
-                inGain += inStep;
-                if (--inSteps == 0) inGain = inTarget;
-            }
-            const float ig = inGain;
-
-            float dL = 0.0f, dR = 0.0f, eL = 0.0f, eR = 0.0f;
-            if (ig > 0.0f)
-            {
-                dL = readLinear (hL, hMask, hi, pd) * ig;
-                dR = readLinear (hR, hMask, hi, pd) * ig;
+                const auto read = [&] (const float* from, float delay, auto&& use)
+                {
+                    const int di = (int) delay;
+                    const Float4 f = four (delay - (float) di);
+                    const float* p = from + ((hIdx - di - 1) & hMask);
+                    for (int s = 0; s < n; s += 4)
+                    {
+                        const Float4 a = load4 (p + s + 1), b = load4 (p + s);
+                        use (s, a + f * (b - a));
+                    }
+                };
+                read (hL, c.pdStart, [&] (int s, Float4 v) { store4 (dL + s, v); });
+                read (hR, c.pdStart, [&] (int s, Float4 v) { store4 (dR + s, v); });
                 if (hasEr)
                 {
+                    Float4 sumL[kRow / 4], sumR[kRow / 4];
+                    for (int t = 0; t < kRow / 4; ++t) sumL[t] = sumR[t] = four (0.0f);
                     for (int k = 0; k < nTaps; ++k)
                     {
-                        const float v = readLinear (tapCh[k] ? hR : hL, hMask, hi, pd + sc * tapT[k]);
-                        eL += tapGL[k] * v;
-                        eR += tapGR[k] * v;
+                        const Float4 gl = four (tapGL[k]), gr = four (tapGR[k]);
+                        read (tapCh[k] ? hR : hL, c.pdStart + sc0 * tapT[k], [&] (int s, Float4 v) { sumL[s / 4] += gl * v; sumR[s / 4] += gr * v; });
                     }
-                    eL *= ig;
-                    eR *= ig;
+                    for (int t = 0; t < kRow / 4; ++t) { store4 (eL + 4 * t, sumL[t]); store4 (eR + 4 * t, sumR[t]); }
                 }
-            }
-
-            float lateL, lateR;
-            float inLateL = directToLate * dL + erToLate * eL;
-            float inLateR = directToLate * dR + erToLate * eR;
-            if (d.spring)
-            {
-                springTick (0.5f * (inLateL + inLateR), lateL, lateR);
             }
             else
-            {
-                // Input diffusion
-                for (int st = 0; st < nDiff; ++st)
+                for (int s = 0; s < n; ++s)
                 {
-                    float* bl = diffBuf.data() + (size_t) (st * diffSize);
-                    float* br = diffBuf.data() + (size_t) ((kMaxDiff + st) * diffSize);
-                    const float ddl = bl[(diffPos - diffLen[0][st]) & diffMask];
-                    const float ddr = br[(diffPos - diffLen[1][st]) & diffMask];
-                    diffGCur[st] += diffGInc[st];
-                    const float g = diffGCur[st];
-                    const float wl = inLateL - g * ddl;
-                    const float wr = inLateR - g * ddr;
-                    bl[diffPos] = wl;
-                    br[diffPos] = wr;
-                    inLateL = g * wl + ddl;
-                    inLateR = g * wr + ddr;
+                    const float pd = c.pdStart + pdInc * (float) s;
+                    const float sc = sc0 + scInc * (float) s;
+                    dL[s] = readLinear (hL, hMask, hIdx + s, pd);
+                    dR[s] = readLinear (hR, hMask, hIdx + s, pd);
+                    for (int k = 0; k < nTaps; ++k)
+                    {
+                        const float v = readLinear (tapCh[k] ? hR : hL, hMask, hIdx + s, pd + sc * tapT[k]);
+                        eL[s] += tapGL[k] * v;
+                        eR[s] += tapGR[k] * v;
+                    }
                 }
-                diffPos = (diffPos + 1) & diffMask;
-                fdnTick (inLateL, inLateR, lateL, lateR);
+            for (int s = 0; s < n; ++s)
+            {
+                if (inSteps > 0)
+                {
+                    inGain += inStep;
+                    if (--inSteps == 0) inGain = inTarget;
+                }
+                const float ig = inGain > 0.0f ? inGain : 0.0f;
+                dL[s] *= ig;
+                dR[s] *= ig;
+                eL[s] *= ig;
+                eR[s] *= ig;
             }
+        }
 
+        // The tail
+        alignas (16) float lateL[kRow], lateR[kRow], oL[kRow], oR[kRow];
+        for (int s = 0; s < n; ++s)
+        {
+            lateL[s] = directToLate * dL[s] + erToLate * eL[s];
+            lateR[s] = directToLate * dR[s] + erToLate * eR[s];
+        }
+        if (d.spring)
+        {
+            for (int s = 0; s < n; ++s) lateL[s] = 0.5f * (lateL[s] + lateR[s]);
+            processSprings (lateL, oL, oR, n);
+        }
+        else
+        {
+            for (int st = 0; st < nDiff; ++st)
+            {
+                alignas (16) float g[kRow];
+                for (int s = 0; s < n; ++s) g[s] = diffGCur[st] += diffGInc[st];
+                allpassBlock (diffBuf.data() + (size_t) (st * (diffSize + kGuard)), diffSize, diffPos, diffLen[0][st], g, lateL, n);
+                allpassBlock (diffBuf.data() + (size_t) ((kMaxDiff + st) * (diffSize + kGuard)), diffSize, diffPos, diffLen[1][st], g, lateR, n);
+            }
+            diffPos = (diffPos + n) & diffMask;
+            processLines (lateL, lateR, oL, oR, n);
+        }
+        for (int s = 0; s < n; ++s)
+        {
             lateGain += lateGainInc;
-            float oL = lateGain * lateL, oR = lateGain * lateR;
+            oL[s] = lateGain * oL[s];
+            oR[s] = lateGain * oR[s];
+        }
 
-            if (erOut > 0.0f)
+        if (erOut > 0.0f)
+        {
+            alignas (16) float g[kRow];
+            std::fill (std::begin (g), std::end (g), d.erDiffG);
+            for (int st = 0; st < kErDiff; ++st)
             {
-                const float g = d.erDiffG;
-                for (int st = 0; st < kErDiff; ++st)
-                {
-                    float* bl = erBuf.data() + (size_t) (st * erSize);
-                    float* br = erBuf.data() + (size_t) ((kErDiff + st) * erSize);
-                    const float ddl = bl[(erPos - erLen[0][st]) & erMask];
-                    const float ddr = br[(erPos - erLen[1][st]) & erMask];
-                    const float wl = eL - g * ddl;
-                    const float wr = eR - g * ddr;
-                    bl[erPos] = wl;
-                    br[erPos] = wr;
-                    eL = g * wl + ddl;
-                    eR = g * wr + ddr;
-                }
-                erPos = (erPos + 1) & erMask;
-                oL += erOut * eL;
-                oR += erOut * eR;
+                allpassBlock (erBuf.data() + (size_t) (st * (erSize + kGuard)), erSize, erPos, erLen[0][st], g, eL, n);
+                allpassBlock (erBuf.data() + (size_t) ((kErDiff + st) * (erSize + kGuard)), erSize, erPos, erLen[1][st], g, eR, n);
             }
-
-            // Tone
-            oL = highCut.processSample (0, lowCut.processSample (0, oL));
-            oR = highCut.processSample (1, lowCut.processSample (1, oR));
-            if (d.spring)
+            erPos = (erPos + n) & erMask;
+            for (int s = 0; s < n; ++s)
             {
-                oL = springBandLimit.processSample (0, oL);
-                oR = springBandLimit.processSample (1, oR);
+                oL[s] += erOut * eL[s];
+                oR[s] += erOut * eR[s];
             }
+        }
 
-            // Width (energy compensated)
-            const float w = w0 + wInc * (float) s;
-            const float mid = 0.5f * (oL + oR), side = 0.5f * (oL - oR) * w;
-            const float wg = std::sqrt (2.0f / (1.0f + w * w)) * typeGain;
+        // Tone
+        lowCut.process (oL, oR, n);
+        highCut.process (oL, oR, n);
+        if (d.spring) springBandLimit.process (oL, oR, n);
 
+        // Width (energy compensated)
+        float wg = std::sqrt (2.0f / (1.0f + w0 * w0)) * typeGain, w = w0;
+        for (int s = 0; s < n; ++s)
+        {
+            if (! juce::exactlyEqual (wInc, 0.0f))
+            {
+                w = w0 + wInc * (float) s;
+                wg = std::sqrt (2.0f / (1.0f + w * w)) * typeGain;
+            }
+            const float mid = 0.5f * (oL[s] + oR[s]), side = 0.5f * (oL[s] - oR[s]) * w;
             if (outSteps > 0)
             {
                 outGain += outStep;
                 if (--outSteps == 0) outGain = 0.0f;
             }
             const float g = wg * outGain;
-            const float l = g * (mid + side), r = g * (mid - side);
-            accL[s] += l;
-            accR[s] += r;
-            peak = std::max (peak, std::max (std::abs (l), std::abs (r)));
+            oL[s] = g * (mid + side);
+            oR[s] = g * (mid - side);
         }
+        for (int s = 0; s < n; ++s) accL[s] += oL[s];
+        for (int s = 0; s < n; ++s) accR[s] += oR[s];
+        const float peak = std::max (peakOf (oL, n), peakOf (oR, n));
 
         // Flush filter states that could decay into denormals if FTZ is unavailable.
-        for (int i = 0; i < kLines; ++i)
+        for (int i = 0; i < kLines; i += 4)
         {
-            s1[i] = flushDenormal (s1[i]);
-            s2[i] = flushDenormal (s2[i]);
+            const Float4 a = load4 (s1 + i), b = load4 (s2 + i), tiny = four (1.0e-15f), none = four (0.0f);
+            store4 (s1 + i, ifLarger (tiny, magnitude (a), none, a));
+            store4 (s2 + i, ifLarger (tiny, magnitude (b), none, b));
         }
         for (int i = 0; i < kSpringLoops; ++i)
         {
@@ -999,6 +1231,8 @@ void Reverb::prepare (double newProcessRate, int newRateFactor, int maxBlockSize
         upFilter[(size_t) i].setParameters (BiquadType::lowPass, processRate, fc, qs[i]);
     }
 
+    bandL.assign (rateFactor > 1 ? (size_t) maxBlock : 0, 0.0f);
+    bandR.assign (rateFactor > 1 ? (size_t) maxBlock : 0, 0.0f);
     baseInL.assign ((size_t) maxBase, 0.0f);
     baseInR.assign ((size_t) maxBase, 0.0f);
     baseOutL.assign ((size_t) maxBase, 0.0f);
@@ -1014,8 +1248,8 @@ void Reverb::prepare (double newProcessRate, int newRateFactor, int maxBlockSize
     const int histNeeded = (int) std::ceil ((kMaxPredelayMs + maxTapMs * 1.02 + 2.0) * 0.001 * baseRate) + maxBase + 8;
     const int histSize = nextPow2 (histNeeded);
     histMask = histSize - 1;
-    histL.assign ((size_t) histSize, 0.0f);
-    histR.assign ((size_t) histSize, 0.0f);
+    histL.assign ((size_t) (histSize + kGuard), 0.0f);
+    histR.assign ((size_t) (histSize + kGuard), 0.0f);
     dcBlock.prepare (baseRate, 2, 5.0);
 
     for (auto& s : slots)
@@ -1126,24 +1360,28 @@ void Reverb::processChunk (const float* inL, const float* inR, float* outL, floa
     // --- Band-limit + decimate
     const int R = rateFactor;
     int nb = 0, ph = decimPhase;
-    float peakIn = 0.0f;
-    for (int j = 0; j < numSamples; ++j)
+    float peakIn = std::max (peakOf (inL, numSamples), peakOf (inR, numSamples));
+    if (R == 1)
     {
-        float l = inL[j], r = inR[j];
-        peakIn = std::max (peakIn, std::max (std::abs (l), std::abs (r)));
-        if (R > 1)
-            for (auto& f : downFilter)
-            {
-                l = f.processSample (0, l);
-                r = f.processSample (1, r);
-            }
-        if (ph == 0)
+        std::copy_n (inL, numSamples, baseInL.data());
+        std::copy_n (inR, numSamples, baseInR.data());
+        nb = numSamples;
+    }
+    else
+    {
+        std::copy_n (inL, numSamples, bandL.data());
+        std::copy_n (inR, numSamples, bandR.data());
+        for (auto& f : downFilter) f.process (bandL.data(), bandR.data(), numSamples);
+        for (int j = 0; j < numSamples; ++j)
         {
-            baseInL[(size_t) nb] = l;
-            baseInR[(size_t) nb] = r;
-            ++nb;
+            if (ph == 0)
+            {
+                baseInL[(size_t) nb] = bandL[(size_t) j];
+                baseInR[(size_t) nb] = bandR[(size_t) j];
+                ++nb;
+            }
+            if (++ph == R) ph = 0;
         }
-        if (++ph == R) ph = 0;
     }
     if (! std::isfinite (peakIn))
         peakIn = 1.0f; // treated as signal; non-finite input is sanitised below
@@ -1162,42 +1400,39 @@ void Reverb::processChunk (const float* inL, const float* inR, float* outL, floa
     processBase (nb);
 
     // --- Zero-stuff + interpolate back to processRate
-    ph = decimPhase;
-    int k = 0;
-    const float gain = (float) R;
-    for (int j = 0; j < numSamples; ++j)
+    if (R == 1)
     {
-        float l = 0.0f, r = 0.0f;
-        if (ph == 0)
-        {
-            l = gain * baseOutL[(size_t) k];
-            r = gain * baseOutR[(size_t) k];
-            ++k;
-        }
-        if (R > 1)
-            for (auto& f : upFilter)
-            {
-                l = f.processSample (0, l);
-                r = f.processSample (1, r);
-            }
-        outL[j] = l;
-        outR[j] = r;
-        if (++ph == R) ph = 0;
+        std::copy_n (baseOutL.data(), numSamples, outL);
+        std::copy_n (baseOutR.data(), numSamples, outR);
+        return;
     }
+    std::fill_n (outL, numSamples, 0.0f);
+    std::fill_n (outR, numSamples, 0.0f);
+    const float gain = (float) R;
+    for (int j = decimPhase == 0 ? 0 : R - decimPhase, k = 0; j < numSamples; j += R, ++k)
+    {
+        outL[j] = gain * baseOutL[(size_t) k];
+        outR[j] = gain * baseOutR[(size_t) k];
+    }
+    for (auto& f : upFilter) f.process (outL, outR, numSamples);
     decimPhase = ph;
 }
 
 void Reverb::processBase (int nb) noexcept
 {
     // History (DC-blocked, sanitised)
-    for (int s = 0; s < nb; ++s)
+    for (auto* x : { baseInL.data(), baseInR.data() })
+        for (int s = 0; s < nb; ++s)
+            x[s] = std::abs (x[s]) <= std::numeric_limits<float>::max() ? std::clamp (x[s], -64.0f, 64.0f) : 0.0f;
+    dcBlock.process (baseInL.data(), baseInR.data(), nb);
+    for (int s = 0; s < nb;)
     {
-        float l = baseInL[(size_t) s], r = baseInR[(size_t) s];
-        if (! std::isfinite (l)) l = 0.0f;
-        if (! std::isfinite (r)) r = 0.0f;
-        const int idx = (histWp + s) & histMask;
-        histL[(size_t) idx] = dcBlock.processSample (0, std::clamp (l, -64.0f, 64.0f));
-        histR[(size_t) idx] = dcBlock.processSample (1, std::clamp (r, -64.0f, 64.0f));
+        const int pos = (histWp + s) & histMask, m = std::min ({ nb - s, histMask + 1 - pos, histMask + 1 });
+        std::copy_n (baseInL.data() + s, m, histL.data() + pos);
+        std::copy_n (baseInR.data() + s, m, histR.data() + pos);
+        mirror (histL.data(), histMask + 1, pos, m);
+        mirror (histR.data(), histMask + 1, pos, m);
+        s += m;
     }
     const int hIdx0 = histWp;
     histWp = (histWp + nb) & histMask;
@@ -1251,9 +1486,7 @@ void Reverb::processBase (int nb) noexcept
     }
 
     // Safety net: a non-finite output (should never happen) clears the engines.
-    float peakOut = 0.0f;
-    for (int s = 0; s < nb; ++s)
-        peakOut = std::max (peakOut, std::max (std::abs (baseOutL[(size_t) s]), std::abs (baseOutR[(size_t) s])));
+    float peakOut = std::max (peakOf (baseOutL.data(), nb), peakOf (baseOutR.data(), nb));
     if (! std::isfinite (peakOut))
     {
         for (auto& slot : slots)

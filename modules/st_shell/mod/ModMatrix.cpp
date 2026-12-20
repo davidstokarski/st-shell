@@ -704,9 +704,12 @@ void ModMatrix::feedEnvelopeInput (int envIndex, const float* const* channels, i
 
     const int nch = juce::jmin (numChannels, dsp::EnvelopeFollower::kMaxChannels);
     float level = 0.0f;
-    for (int ch = 0; ch < nch; ++ch)
-        if (channels[ch] != nullptr)
-            level = juce::jmax (level, e.follower.processBlock (ch, channels[ch], numSamples));
+    if (nch == 2 && channels[0] != nullptr && channels[1] != nullptr)
+        level = e.follower.processBlock (channels[0], channels[1], numSamples);
+    else
+        for (int ch = 0; ch < nch; ++ch)
+            if (channels[ch] != nullptr)
+                level = juce::jmax (level, e.follower.processBlock (ch, channels[ch], numSamples));
 
     e.level = level;
 }

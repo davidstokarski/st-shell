@@ -2,16 +2,20 @@
 
 #include <array>
 #include <atomic>
-#include <memory>
+#include <vector>
 
 namespace st::dsp
 {
 
-/** Runtime-switchable oversampler (1x/2x/4x/8x/16x, optionally 32x/64x) over juce::dsp::Oversampling.
+/** Runtime-switchable oversampler (1x/2x/4x/8x/16x, optionally 32x/64x): a chain of 2x stages, each a linear-phase
+    half-band FIR (equiripple, designed by juce::dsp), and a small all-pass that rounds the latency up to a whole sample.
 
-    All variants up to the prepared maximum (16x unless prepare() asks for more) are built in prepare() (half-band FIR equiripple, max quality,
-    integer latency), so switching factor on the audio thread never allocates: the
-    newly selected variant is reset and used from the next processUp().
+    The result is the same, bit for bit, as juce::dsp::Oversampling with filterHalfBandFIREquiripple, maximum quality and
+    integer latency, at a fraction of the CPU: the filters compute sixteen samples side by side. The stages are shared by
+    all factors, so a high maximum costs buffers for that factor only once.
+
+    All stages up to the prepared maximum (16x unless prepare() asks for more) are built in prepare(), so switching factor
+    on the audio thread never allocates: the history is cleared and the new factor used from the next processUp().
 
     Threading:
       - prepare(): message thread.
@@ -54,9 +58,35 @@ public:
     void processDown (juce::dsp::AudioBlock<float>& output) noexcept;
 
 private:
-    std::array<std::unique_ptr<juce::dsp::Oversampling<float>>, kMaxNumFactors> stages;
+    /** One direction of one 2x stage. Every second tap of a half-band filter is zero, so it runs on the low rate: the
+        symmetric taps on one phase, the centre tap alone (a plain delay) on the other. */
+    struct HalfBand
+    {
+        std::vector<float> pairTaps;                 // the symmetric taps, outermost first (one for both sides)
+        float centreTap = 0.5f;
+        int order = 0;                               // of the full filter
+        int pairHistory = 0, centreDelay = 0;        // samples (low rate) kept for each phase
+        std::vector<std::vector<float>> pairs, centre;   // per channel: [history][the block]
+
+        void prepare (float transitionWidth, float stopbandDb, int numChannels, int maxLowBlock, bool isUp);
+        void reset() noexcept;
+        void filter (const float* x, float* out, int n) const noexcept;
+    };
+    struct Stage { HalfBand up, down; };
+
+    /** First-order all-pass fractional delay (Thiran): y[n] = x[n-1] + a (x[n] - y[n-1]). */
+    struct Rounding { bool active = false; float coefficient = 0.0f; };
+
+    static void up (HalfBand&, int channel, const float* in, float* out, int numLow) noexcept;
+    static void down (HalfBand&, int channel, const float* in, float* out, int numLow) noexcept;
+
+    std::array<Stage, kMaxNumFactors - 1> stages;
+    std::array<std::vector<std::vector<float>>, kMaxNumFactors> buffers;   // [stage output: 2^i x][channel]; 0 = the 1x copy
+    std::array<std::vector<float*>, kMaxNumFactors> pointers;
     std::array<int, kMaxNumFactors> latencies {};
-    int numFactors = kNumFactors;
+    std::array<Rounding, kMaxNumFactors> rounding {};
+    std::vector<std::array<float, 2>> roundingState;     // per channel: previous input, previous output
+    int numFactors = kNumFactors, numCh = 0;
     std::atomic<int> requestedIndex { 0 };
     int activeIndex = 0;
     double baseRate = 48000.0;

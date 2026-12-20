@@ -82,9 +82,41 @@ std::complex<double> BiquadCoeffs::response (double hz, double sampleRate) const
     return (b0 + b1 * z1 + b2 * z2) / (1.0 + a1 * z1 + a2 * z2);
 }
 
+//==============================================================================
+// The filters as state-space systems, for blocks (see BlockFilter.h)
+//==============================================================================
+BlockSection Biquad::section() const noexcept
+{
+    const auto& k = coeffs;
+    return { -k.a1, 1.0, -k.a2, 0.0, k.b1 - k.a1 * k.b0, k.b2 - k.a2 * k.b0, 1.0, 0.0, k.b0 };
+}
+
+BlockSection Svf::section() const noexcept
+{
+    return { 2.0 * c.a1 - 1.0, -2.0 * c.a2, 2.0 * c.a2, 1.0 - 2.0 * c.a3, 2.0 * c.a2, 2.0 * c.a3,
+             c.m1 * c.a1 + c.m2 * c.a2, c.m2 * (1.0 - c.a3) - c.m1 * c.a2, c.m0 + c.m1 * c.a2 + c.m2 * c.a3 };
+}
+
+BlockPole OnePole::pole() const noexcept
+{
+    const double a = 1.0 - 2.0 * G, b = 2.0 * G;
+    switch (type)
+    {
+        case OnePoleType::lowPass:  return { a, b, 1.0 - G, G };
+        case OnePoleType::highPass: return { a, b, G - 1.0, 1.0 - G };
+        case OnePoleType::allPass:  return { a, b, 2.0 - 2.0 * G, 2.0 * G - 1.0 };
+    }
+    return {};
+}
+
 void Biquad::process (float* data, int numSamples, int channel) noexcept
 {
     juce::ScopedNoDenormals noDenormals;
+    if (numSamples >= kBlockFrom)
+    {
+        section().process (s1[(size_t) channel], s2[(size_t) channel], data, numSamples);
+        return;
+    }
     double z1 = s1[(size_t) channel], z2 = s2[(size_t) channel];
     const auto c = coeffs;
     for (int i = 0; i < numSamples; ++i)
@@ -99,10 +131,44 @@ void Biquad::process (float* data, int numSamples, int channel) noexcept
     s2[(size_t) channel] = flushDenormal (z2);
 }
 
+void Biquad::process (float* left, float* right, int numSamples) noexcept
+{
+    juce::ScopedNoDenormals noDenormals;
+    if (numSamples >= kBlockFrom)
+    {
+        double* const a[] { &s1[0], &s1[1] };
+        double* const b[] { &s2[0], &s2[1] };
+        float* const x[] { left, right };
+        section().process<2> (a, b, x, numSamples);
+        return;
+    }
+    Double2 z1 = pair (s1[0], s1[1]), z2 = pair (s2[0], s2[1]);
+    const Double2 b0 = pair (coeffs.b0), b1 = pair (coeffs.b1), b2 = pair (coeffs.b2), a1 = pair (coeffs.a1), a2 = pair (coeffs.a2);
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const Double2 x = pair (left[i], right[i]);
+        const Double2 y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        left[i] = (float) first (y);
+        right[i] = (float) second (y);
+    }
+    s1[0] = flushDenormal (first (z1));
+    s1[1] = flushDenormal (second (z1));
+    s2[0] = flushDenormal (first (z2));
+    s2[1] = flushDenormal (second (z2));
+}
+
 void Biquad::process (juce::AudioBuffer<float>& buffer, int numSamples) noexcept
 {
     const int chans = std::min (numCh, buffer.getNumChannels());
-    for (int ch = 0; ch < chans; ++ch)
+    int ch = 0;
+    if (chans >= 2)
+    {
+        process (buffer.getWritePointer (0), buffer.getWritePointer (1), numSamples);
+        ch = 2;
+    }
+    for (; ch < chans; ++ch)
         process (buffer.getWritePointer (ch), numSamples, ch);
 }
 
@@ -163,16 +229,68 @@ std::complex<double> SvfCoeffs::response (double hz, double sampleRate) const no
 void Svf::process (float* data, int numSamples, int channel) noexcept
 {
     juce::ScopedNoDenormals noDenormals;
+    if (numSamples >= kBlockFrom)
+    {
+        section().process (ic1[(size_t) channel], ic2[(size_t) channel], data, numSamples);
+        return;
+    }
+    const auto k = c;
+    double s1 = ic1[(size_t) channel], s2 = ic2[(size_t) channel];
     for (int i = 0; i < numSamples; ++i)
-        data[i] = processSample (channel, data[i]);
-    ic1[(size_t) channel] = flushDenormal (ic1[(size_t) channel]);
-    ic2[(size_t) channel] = flushDenormal (ic2[(size_t) channel]);
+    {
+        const double x = data[i];
+        const double v3 = x - s2;
+        const double v1 = k.a1 * s1 + k.a2 * v3;
+        const double v2 = s2 + k.a2 * s1 + k.a3 * v3;
+        s1 = 2.0 * v1 - s1;
+        s2 = 2.0 * v2 - s2;
+        data[i] = (float) (k.m0 * x + k.m1 * v1 + k.m2 * v2);
+    }
+    ic1[(size_t) channel] = flushDenormal (s1);
+    ic2[(size_t) channel] = flushDenormal (s2);
+}
+
+void Svf::process (float* left, float* right, int numSamples) noexcept
+{
+    juce::ScopedNoDenormals noDenormals;
+    if (numSamples >= kBlockFrom)
+    {
+        double* const a[] { &ic1[0], &ic1[1] };
+        double* const b[] { &ic2[0], &ic2[1] };
+        float* const x[] { left, right };
+        section().process<2> (a, b, x, numSamples);
+        return;
+    }
+    Double2 s1 = pair (ic1[0], ic1[1]), s2 = pair (ic2[0], ic2[1]);
+    const Double2 a1 = pair (c.a1), a2 = pair (c.a2), a3 = pair (c.a3), m0 = pair (c.m0), m1 = pair (c.m1), m2 = pair (c.m2), two = pair (2.0);
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const Double2 x = pair (left[i], right[i]);
+        const Double2 v3 = x - s2;
+        const Double2 v1 = a1 * s1 + a2 * v3;
+        const Double2 v2 = s2 + a2 * s1 + a3 * v3;
+        s1 = two * v1 - s1;
+        s2 = two * v2 - s2;
+        const Double2 y = m0 * x + m1 * v1 + m2 * v2;
+        left[i] = (float) first (y);
+        right[i] = (float) second (y);
+    }
+    ic1[0] = flushDenormal (first (s1));
+    ic1[1] = flushDenormal (second (s1));
+    ic2[0] = flushDenormal (first (s2));
+    ic2[1] = flushDenormal (second (s2));
 }
 
 void Svf::process (juce::AudioBuffer<float>& buffer, int numSamples) noexcept
 {
     const int chans = std::min (numCh, buffer.getNumChannels());
-    for (int ch = 0; ch < chans; ++ch)
+    int ch = 0;
+    if (chans >= 2)
+    {
+        process (buffer.getWritePointer (0), buffer.getWritePointer (1), numSamples);
+        ch = 2;
+    }
+    for (; ch < chans; ++ch)
         process (buffer.getWritePointer (ch), numSamples, ch);
 }
 
@@ -182,15 +300,61 @@ void Svf::process (juce::AudioBuffer<float>& buffer, int numSamples) noexcept
 void OnePole::process (float* data, int numSamples, int channel) noexcept
 {
     juce::ScopedNoDenormals noDenormals;
+    if (numSamples >= kBlockFrom)
+    {
+        pole().process (state[(size_t) channel], data, numSamples);
+        return;
+    }
     for (int i = 0; i < numSamples; ++i)
         data[i] = processSample (channel, data[i]);
     state[(size_t) channel] = flushDenormal (state[(size_t) channel]);
 }
 
+void OnePole::process (float* left, float* right, int numSamples) noexcept
+{
+    juce::ScopedNoDenormals noDenormals;
+    if (numSamples >= kBlockFrom)
+    {
+        double* const s[] { &state[0], &state[1] };
+        float* const x[] { left, right };
+        pole().process<2> (s, x, numSamples);
+        return;
+    }
+    Double2 s = pair (state[0], state[1]);
+    const Double2 g = pair (G), two = pair (2.0);
+    auto run = [&] (auto output)
+    {
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const Double2 x = pair (left[i], right[i]);
+            const Double2 v = (x - s) * g;
+            const Double2 lp = v + s;
+            s = lp + v;
+            const Double2 y = output (x, lp);
+            left[i] = (float) first (y);
+            right[i] = (float) second (y);
+        }
+    };
+    switch (type)
+    {
+        case OnePoleType::lowPass:  run ([] (Double2, Double2 lp) { return lp; }); break;
+        case OnePoleType::highPass: run ([] (Double2 x, Double2 lp) { return x - lp; }); break;
+        case OnePoleType::allPass:  run ([two] (Double2 x, Double2 lp) { return two * lp - x; }); break;
+    }
+    state[0] = flushDenormal (first (s));
+    state[1] = flushDenormal (second (s));
+}
+
 void OnePole::process (juce::AudioBuffer<float>& buffer, int numSamples) noexcept
 {
     const int chans = std::min (numCh, buffer.getNumChannels());
-    for (int ch = 0; ch < chans; ++ch)
+    int ch = 0;
+    if (chans >= 2)
+    {
+        process (buffer.getWritePointer (0), buffer.getWritePointer (1), numSamples);
+        ch = 2;
+    }
+    for (; ch < chans; ++ch)
         process (buffer.getWritePointer (ch), numSamples, ch);
 }
 
@@ -240,11 +404,29 @@ void TiltFilter::process (juce::AudioBuffer<float>& buffer, int numSamples) noex
     {
         if (! juce::exactlyEqual (smoother.getCurrent(), lastTilt))
             updateCoeffs (smoother.getCurrent());
-        for (int ch = 0; ch < chans; ++ch)
+        for (int ch = 0; ch < chans; ch += 2)
         {
-            auto* d = buffer.getWritePointer (ch);
+            auto* a = buffer.getWritePointer (ch);
+            if (ch + 1 == chans)
+            {
+                for (int i = 0; i < numSamples; ++i) a[i] = processSample (ch, a[i]);
+                break;
+            }
+            auto* b = buffer.getWritePointer (ch + 1);
+            Double2 s = pair (state[(size_t) ch], state[(size_t) ch + 1]);
+            const Double2 g = pair (G), hi = pair (gainHi), lo = pair (gainLo);
             for (int i = 0; i < numSamples; ++i)
-                d[i] = processSample (ch, d[i]);
+            {
+                const Double2 x = pair (a[i], b[i]);
+                const Double2 v = (x - s) * g;
+                const Double2 lp = v + s;
+                s = lp + v;
+                const Double2 y = hi * (x - lp) + lo * lp;
+                a[i] = (float) first (y);
+                b[i] = (float) second (y);
+            }
+            state[(size_t) ch] = first (s);
+            state[(size_t) ch + 1] = second (s);
         }
     }
     else

@@ -115,10 +115,15 @@ public:
     /** Processes channel `ch` in place. All channels processed in one block must share numSamples;
         call `advance()` once after all channels of the block have been processed. */
     void process (int ch, float* data, int numSamples) noexcept;
+    /** Channels 0 and 1 side by side: the same result as process (0, left, n); process (1, right, n), for little more than
+        one of them. */
+    void process (float* left, float* right, int numSamples) noexcept;
     void advance() noexcept;
 
     int getNumSections() const noexcept { return target.numSections; }
     const eq::Digital& getDesign() const noexcept { return target; }
+    /** True while a new design is still to be glided to. */
+    bool isGliding() const noexcept { return ramping; }
 
 private:
     eq::Digital current, target;

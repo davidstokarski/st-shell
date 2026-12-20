@@ -18,19 +18,41 @@ void MeterSource::reset()
 void MeterSource::push (const float* const* channels, int numChannels, int numSamples) noexcept
 {
     const int nc = juce::jmin (numChannels, maxChannels);
-    channelsSeen.store (nc);
+    channelsSeen.store (nc, std::memory_order_relaxed);
+
+    // The mean square is a one-pole average; eight steps of it are taken at once: the old value times a^8 plus the eight
+    // new squares, each with its own weight.
+    const float a = rmsCoeff, b = 1.0f - a;
+    alignas (16) float weights[8];
+    for (int i = 7; i >= 0; --i) weights[i] = i == 7 ? b : weights[i + 1] * a;
+    const float a8 = weights[0] / b * a;
 
     for (int c = 0; c < nc; ++c)
     {
         const float* x = channels[c];
         float pk = 0.0f;
         float ms = meanSquare[(size_t) c];
+        int i = 0;
 
-        for (int i = 0; i < numSamples; ++i)
+        using namespace dsp;
+        if (numSamples >= 8)
+        {
+            const Float4 w0 = load4 (weights), w1 = load4 (weights + 4);
+            Float4 p0 = four (0.0f), p1 = p0;
+            for (; i + 8 <= numSamples; i += 8)
+            {
+                const Float4 x0 = load4 (x + i), x1 = load4 (x + i + 4);
+                p0 = larger (p0, magnitude (x0));
+                p1 = larger (p1, magnitude (x1));
+                ms = a8 * ms + dsp::sum (x0 * x0 * w0 + x1 * x1 * w1);
+            }
+            pk = largest (larger (p0, p1));
+        }
+        for (; i < numSamples; ++i)
         {
             const float v = x[i];
             pk = juce::jmax (pk, std::abs (v));
-            ms = rmsCoeff * ms + (1.0f - rmsCoeff) * v * v;
+            ms = a * ms + b * v * v;
         }
 
         if (! std::isfinite (ms)) ms = 0.0f;
@@ -76,44 +98,41 @@ void AnalyzerSource::push (const float* const* channels, int numChannels, int nu
     if (numChannels <= 0)
         return;
 
-    // history tap (always)
+    const bool feed = active.load (std::memory_order_relaxed);
+    for (int done = 0; done < numSamples;)
     {
-        const float g = 1.0f / (float) numChannels;
+        // history tap (always): the mono sum, up to the end of the ring at a time
         const uint32_t w = historyWrite.load (std::memory_order_relaxed);
-        for (int i = 0; i < numSamples; ++i)
+        const int at = (int) (w & (uint32_t) (historySize - 1));
+        const int n = juce::jmin (numSamples - done, historySize - at);
+        float* mono = history.data() + at;
+        const float g = 1.0f / (float) numChannels;
+        if (numChannels == 2)
         {
-            float sum = 0.0f;
-            for (int c = 0; c < numChannels; ++c) sum += channels[c][i];
-            history[(size_t) ((w + (uint32_t) i) & (uint32_t) (historySize - 1))] = sum * g;
+            const float* l = channels[0] + done;
+            const float* r = channels[1] + done;
+            for (int i = 0; i < n; ++i) mono[i] = (l[i] + r[i]) * g;
         }
-        historyWrite.store (w + (uint32_t) numSamples, std::memory_order_release);
+        else
+            for (int i = 0; i < n; ++i)
+            {
+                float sum = 0.0f;
+                for (int c = 0; c < numChannels; ++c) sum += channels[c][done + i];
+                mono[i] = sum * g;
+            }
+
+        // the plug-in's own display
+        if (const int toWrite = feed ? juce::jmin (n, fifo.getFreeSpace()) : 0; toWrite > 0)
+        {
+            int s1, n1, s2, n2;
+            fifo.prepareToWrite (toWrite, s1, n1, s2, n2);
+            std::copy_n (mono, n1, buffer.data() + s1);
+            std::copy_n (mono + n1, n2, buffer.data() + s2);
+            fifo.finishedWrite (n1 + n2);
+        }
+        historyWrite.store (w + (uint32_t) n, std::memory_order_release);
+        done += n;
     }
-
-    if (! active.load (std::memory_order_relaxed))
-        return;
-
-    const int toWrite = juce::jmin (numSamples, fifo.getFreeSpace());
-    if (toWrite <= 0)
-        return;
-
-    int s1, n1, s2, n2;
-    fifo.prepareToWrite (toWrite, s1, n1, s2, n2);
-    const float gain = 1.0f / (float) numChannels;
-
-    auto write = [&] (int start, int count, int offset)
-    {
-        for (int i = 0; i < count; ++i)
-        {
-            float sum = 0.0f;
-            for (int c = 0; c < numChannels; ++c)
-                sum += channels[c][offset + i];
-            buffer[(size_t) (start + i)] = sum * gain;
-        }
-    };
-
-    write (s1, n1, 0);
-    write (s2, n2, n1);
-    fifo.finishedWrite (n1 + n2);
 }
 
 void AnalyzerSource::readLatest (float* dest, int n) const noexcept

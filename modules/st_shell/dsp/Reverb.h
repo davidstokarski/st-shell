@@ -123,6 +123,7 @@ private:
     std::array<Biquad, 4> downFilter, upFilter;
     int decimPhase = 0;
 
+    std::vector<float> bandL, bandR;                         // at processRate, while filtering
     std::vector<float> baseInL, baseInR, baseOutL, baseOutR;
 
     // Shared input history (predelay + early-reflection taps read from here).

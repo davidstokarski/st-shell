@@ -6,5 +6,6 @@
 #include "Oversampler.cpp"
 #include "Reverb.cpp"
 #include "EqDesign.cpp"
+#include "RealFft.cpp"
 #include "Convolver.cpp"
 #include "Stft.cpp"
