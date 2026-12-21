@@ -1045,6 +1045,109 @@ void testEqStability()
     }
 }
 
+/** Bands near and past Nyquist follow the analog curve. Sections the standard matched design can only do roughly (a
+    resonance at or past 0.95 Nyquist, resonant zeros past 0.9 Nyquist, a numerator fit that clamps a zero onto the unit
+    circle, a level at DC that is off) get the best of a few other designs; a band takes them only if it then follows the
+    analog curve better as a whole. Before: a notch at 21.5 kHz, 120 dB/oct, Q 30 at 44.1 kHz rang 100 dB loud at 13.9 kHz; resonant high shelves
+    at 30 kHz were 14-20 dB off; bands from a quarter of the sample rate up were up to 43 (shelves) to 86 dB (band pass)
+    off; +60 dB bells at 10-40 Hz, Q 0.1 or less had a zero at DC (80 dB off there). */
+void testEqNearNyquist()
+{
+    std::printf ("EqDesign: bands near and past Nyquist\n");
+    using namespace st::dsp::eq;
+
+    // |analog - digital| in dB from 10 Hz to 20 kHz (or 0.45 fs), levels under -80 dB counting as -80 dB
+    auto worstError = [] (const Analog& a, const Digital& d, double fs, double* where = nullptr)
+    {
+        double worst = 0.0;
+        for (int k = 0; k < 160; ++k)
+        {
+            const double hz = 10.0 * std::pow (std::min (20000.0, 0.45 * fs) / 10.0, k / 159.0);
+            const double e = std::abs (std::max (-80.0, toDb (a.magnitude (hz))) - std::max (-80.0, toDb (std::abs (d.response (hz, fs)))));
+            if (e > worst) { worst = e; if (where != nullptr) *where = hz; }
+        }
+        return worst;
+    };
+
+    // The reported cases.
+    {
+        const double fs = 44100.0;
+        const EqBandSpec spec { EqShape::notch, 21500.0, 0.0, 30.0, 20 };
+        const auto a = designAnalog (spec);
+        const auto d = designDigital (a, fs);
+        double loudest = -300.0, loudestHz = 0.0, hz = 0.0;
+        for (int k = 0; k < 2000; ++k)
+        {
+            const double f = 10.0 + (0.5 * fs - 10.0) * k / 1999.0;
+            const double db = toDb (std::abs (d.response (f, fs)));
+            if (db > loudest) { loudest = db; loudestHz = f; }
+        }
+        const double worst = worstError (a, d, fs, &hz);
+        std::printf ("  notch 21.5 kHz, 120 dB/oct, Q 30 @44.1k: loudest %+.2f dB (at %.0f Hz), worst |analog - digital| %.2f dB (at %.0f Hz)\n",
+                     loudest, loudestHz, worst, hz);
+        check (loudest < 0.5, fmt ("notch at 21.5 kHz doesn't ring (loudest %+.2f dB at %.0f Hz)", loudest, loudestHz));
+        check (worst < 1.0, fmt ("notch at 21.5 kHz follows the analog curve (worst %.2f dB)", worst));
+    }
+    for (int order : { 2, 8, 20 })
+        for (double q : { 2.0, 12.0 })
+        {
+            const double fs = 44100.0;
+            const auto a = designAnalog (EqBandSpec { EqShape::highShelf, 30000.0, 24.0, q, order });
+            const auto d = designDigital (a, fs);
+            double hz = 0.0;
+            const double worst = worstError (a, d, fs, &hz);
+            check (worst < 3.5, fmt ("resonant high shelf at 30 kHz, order %d, Q %g @44.1k follows the analog curve (worst %.2f dB at %.0f Hz)",
+                                     order, q, worst, hz));
+        }
+    for (double fs : { 44100.0, 48000.0, 96000.0, 192000.0 })
+        for (double q : { 0.025, 0.1 })
+            for (double f : { 10.0, 20.0, 40.0 })
+            {
+                const auto a = designAnalog (EqBandSpec { EqShape::bell, f, 60.0, q, 2 });
+                const auto d = designDigital (a, fs);
+                const double dc = std::abs (toDb (std::abs (d.response (0.0, fs))) - toDb (a.magnitude (0.0)));
+                const double worst = worstError (a, d, fs);
+                check (dc < 1.5 && worst < 1.5, fmt ("+60 dB bell at %g Hz, Q %g @%g keeps DC (off by %.2f dB) and its curve (worst %.2f dB)",
+                                                     f, q, fs, dc, worst));
+            }
+
+    // A sweep from a quarter of the sample rate to 30 kHz (orders up to 48 dB/oct, Q 0.1 .. 12, up to +-24 dB; cuts
+    // analog-matched): the worst error per shape.
+    {
+        const EqShape shapes[] = { EqShape::bell, EqShape::lowShelf, EqShape::highShelf, EqShape::notch, EqShape::bandPass,
+                                   EqShape::lowCut, EqShape::highCut };
+        const char* names[] = { "bell", "lowShelf", "highShelf", "notch", "bandPass", "lowCut", "highCut" };
+        const double limits[] = { 20.0, 6.0, 6.0, 20.0, 8.0, 13.0, 13.0 };   // before: 54, 43, 43, 72, 86, 54, 53 dB
+        int designs = 0;
+        for (int si = 0; si < 7; ++si)
+        {
+            const auto shape = shapes[si];
+            double worst = 0.0;
+            std::string where;
+            for (double fs : { 44100.0, 48000.0 })
+                for (double f : { 0.25 * fs, 0.3 * fs, 0.35 * fs, 0.4 * fs, 0.44 * fs, 0.48 * fs, 24000.0, 26000.0, 28000.0, 30000.0 })
+                    for (int order : { 1, 2, 4, 8 })
+                    {
+                        if (order > 1 && ! hasSlope (shape)) break;
+                        for (double q : { 0.1, 0.7071, 2.0, 12.0 })
+                            for (double g : { -24.0, -6.0, 6.0, 24.0 })
+                            {
+                                const auto a = designAnalog (EqBandSpec { shape, f, hasGain (shape) ? g : 0.0, q, order });
+                                const auto d = designDigital (a, fs, CutStyle::matched);
+                                ++designs;
+                                double hz = 0.0;
+                                const double e = worstError (a, d, fs, &hz);
+                                if (e > worst) { worst = e; where = fmt ("%.0f Hz, order %d, Q %g, %g dB, fs %g: %.2f dB at %.0f Hz", f, order, q, hasGain (shape) ? g : 0.0, fs, e, hz); }
+                                if (! hasGain (shape)) break;
+                            }
+                    }
+            std::printf ("  %-9s from fs/4 to 30 kHz: worst |analog - digital| %.2f dB (%s)\n", names[si], worst, where.c_str());
+            check (worst < limits[si], fmt ("%s near Nyquist within %.0f dB (worst %s)", names[si], limits[si], where.c_str()));
+        }
+        std::printf ("  (%d designs)\n", designs);
+    }
+}
+
 //==============================================================================
 void testStft()
 {
@@ -1183,6 +1286,7 @@ int main()
     testOversampler();
     testEqDesign();
     testEqStability();
+    testEqNearNyquist();
     testCutsNeat();
     testConvolver();
     testStft();
