@@ -202,6 +202,95 @@ namespace
 {
     double safeDb (double mag) noexcept { return 20.0 * std::log10 (std::max (1.0e-15, mag)); }
 
+    /** The section's analog poles in z (sets a1, a2): impulse invariance (exact pole positions) unless the resonance lies
+        beyond Nyquist, where the bilinear transform keeps it inside. */
+    void placePoles (const AnalogSection& s, double fs, BiquadCoeffs& c) noexcept
+    {
+        const double T = 1.0 / fs;
+        if (s.firstOrder)
+        {
+            const double p = std::max (1.0e-9, s.d0);
+            if (p * T > 0.95 * kPi)
+            {
+                const double K = 2.0 * fs;
+                c.a1 = (s.d0 - K) / (K + s.d0);
+            }
+            else
+                c.a1 = -std::exp (-p * T);
+            c.a2 = 0.0;
+            return;
+        }
+
+        const double wp = std::sqrt (std::max (1.0e-18, s.d0));
+        const double zeta = s.d1 / (2.0 * wp);
+        if (zeta < 1.0)
+        {
+            const double wd = wp * T * std::sqrt (1.0 - zeta * zeta);
+            if (wd < 0.95 * kPi)
+            {
+                const double e = std::exp (-zeta * wp * T);
+                c.a1 = -2.0 * e * std::cos (wd);
+                c.a2 = e * e;
+            }
+            else
+            {
+                const double K = 2.0 * fs, K2 = K * K;
+                const double a0 = K2 + s.d1 * K + s.d0;
+                c.a1 = 2.0 * (s.d0 - K2) / a0;
+                c.a2 = (K2 - s.d1 * K + s.d0) / a0;
+            }
+        }
+        else
+        {
+            const double r = std::sqrt (zeta * zeta - 1.0);
+            const double e1 = std::exp (-(zeta - r) * wp * T), e2 = std::exp (-(zeta + r) * wp * T);
+            c.a1 = -(e1 + e2);
+            c.a2 = e1 * e2;
+        }
+    }
+
+    /** The bilinear transform of a section, prewarped to its pole frequency (exact there; unwarped for a pole past Nyquist).
+        Poles inside the unit circle for any analog section with its poles in the left half plane. */
+    BiquadCoeffs bilinear (const AnalogSection& s, double fs) noexcept
+    {
+        const double T = 1.0 / fs;
+        BiquadCoeffs c;
+        if (s.firstOrder)
+        {
+            const double p = std::max (1.0e-9, s.d0);
+            const double K = p * T < 0.95 * kPi ? p / std::tan (0.5 * p * T) : 2.0 * fs;
+            const double a0 = K + s.d0, a1 = s.d0 - K;
+            c.b0 = (s.n1 * K + s.n0) / a0;
+            c.b1 = (s.n0 - s.n1 * K) / a0;
+            c.a1 = a1 / a0;
+            return c;
+        }
+        const double wp = std::sqrt (std::max (1.0e-18, s.d0));
+        const double K = wp * T < 0.95 * kPi ? wp / std::tan (0.5 * wp * T) : 2.0 * fs, K2 = K * K;
+        const double a0 = K2 + s.d1 * K + s.d0;
+        c.a1 = 2.0 * (s.d0 - K2) / a0;
+        c.a2 = (K2 - s.d1 * K + s.d0) / a0;
+        c.b0 = (s.n2 * K2 + s.n1 * K + s.n0) / a0;
+        c.b1 = 2.0 * (s.n0 - s.n2 * K2) / a0;
+        c.b2 = (s.n2 * K2 - s.n1 * K + s.n0) / a0;
+        return c;
+    }
+
+    /** How far a section strays from the analog one: the largest dB difference at DC, Nyquist and 14 frequencies
+        between (log spaced from 0.0005 Nyquist). */
+    double strayDb (const BiquadCoeffs& c, const AnalogSection& s, double fs) noexcept
+    {
+        double worst = 0.0;
+        for (int k = 0; k <= 15; ++k)
+        {
+            const double w = k == 0 ? 0.0 : kPi * std::pow (0.0005, (15 - k) / 14.0);   // rad/sample
+            const auto z1 = std::polar (1.0, -w);
+            const double hd = std::abs ((c.b0 + c.b1 * z1 + c.b2 * z1 * z1) / (1.0 + c.a1 * z1 + c.a2 * z1 * z1));
+            worst = std::max (worst, std::abs (safeDb (hd) - safeDb (std::abs (s.response (w * fs)))));
+        }
+        return worst;
+    }
+
     /** Matched design of a section oriented so that its poles are the "easier" part (see matchSection). */
     BiquadCoeffs matchCore (const AnalogSection& s, double fs) noexcept
     {
@@ -216,16 +305,9 @@ namespace
             const double settled = std::abs (safeDb (std::abs (s.response (kPi * fs))) - safeDb (std::abs (s.n1)));
 
             if ((wMax * T < kBilinearLimit && settled < 0.05) || p * T > 0.95 * kPi)
-            {
-                const double K = p * T < 0.95 * kPi ? p / std::tan (0.5 * p * T) : 2.0 * fs;
-                const double a0 = K + s.d0, a1 = s.d0 - K;
-                c.b0 = (s.n1 * K + s.n0) / a0;
-                c.b1 = (s.n0 - s.n1 * K) / a0;
-                c.a1 = a1 / a0;
-                return c;
-            }
+                return bilinear (s, fs);
 
-            c.a1 = -std::exp (-p * T);
+            placePoles (s, fs, c);
             if (s.allPass)
             {
                 c.b0 = c.a1; c.b1 = 1.0;
@@ -240,54 +322,17 @@ namespace
         }
 
         const double wp = std::sqrt (std::max (1.0e-18, s.d0));
-        const double zeta = s.d1 / (2.0 * wp);
         const double wz = std::abs (s.n2) > 1.0e-15 ? std::sqrt (std::abs (s.n0 / s.n2))
                         : (std::abs (s.n1) > 1.0e-15 ? std::abs (s.n0 / s.n1) : 0.0);
         const double wMax = std::max (wp, wz);
-
-        auto bilinear = [&] (double K, bool numeratorToo)
-        {
-            const double K2 = K * K;
-            const double a0 = K2 + s.d1 * K + s.d0;
-            c.a1 = 2.0 * (s.d0 - K2) / a0;
-            c.a2 = (K2 - s.d1 * K + s.d0) / a0;
-            if (numeratorToo)
-            {
-                c.b0 = (s.n2 * K2 + s.n1 * K + s.n0) / a0;
-                c.b1 = 2.0 * (s.n0 - s.n2 * K2) / a0;
-                c.b2 = (s.n2 * K2 - s.n1 * K + s.n0) / a0;
-            }
-        };
 
         // Low sections whose response has fully settled by Nyquist: the prewarped bilinear transform is
         // exact enough and numerically best conditioned.
         const double settled = std::abs (safeDb (std::abs (s.response (kPi * fs))) - safeDb (std::abs (s.n2)));
         if (wMax * T < kBilinearLimit && settled < 0.05)
-        {
-            bilinear (wp / std::tan (0.5 * wp * T), true);
-            return c;
-        }
+            return bilinear (s, fs);
 
-        // Poles: impulse invariance (exact pole positions) unless the resonance lies beyond Nyquist.
-        if (zeta < 1.0)
-        {
-            const double wd = wp * T * std::sqrt (1.0 - zeta * zeta);
-            if (wd < 0.95 * kPi)
-            {
-                const double e = std::exp (-zeta * wp * T);
-                c.a1 = -2.0 * e * std::cos (wd);
-                c.a2 = e * e;
-            }
-            else
-                bilinear (2.0 * fs, false);
-        }
-        else
-        {
-            const double r = std::sqrt (zeta * zeta - 1.0);
-            const double e1 = std::exp (-(zeta - r) * wp * T), e2 = std::exp (-(zeta + r) * wp * T);
-            c.a1 = -(e1 + e2);
-            c.a2 = e1 * e2;
-        }
+        placePoles (s, fs, c);
 
         if (s.allPass)
         {
@@ -421,11 +466,37 @@ namespace
         return c;
     }
 
-    BiquadCoeffs invert (BiquadCoeffs c) noexcept
+    BiquadCoeffs invert (const BiquadCoeffs& c) noexcept
     {
-        if (std::abs (c.b2) > 0.99995 * std::abs (c.b0)) c.b2 = std::copysign (0.99995 * std::abs (c.b0), c.b2);   // keep poles inside
         const double g = 1.0 / c.b0;
         return { g, c.a1 * g, c.a2 * g, c.b1 * g, c.b2 * g };
+    }
+
+    /** Both poles strictly inside the unit circle (the triangle of stable second-order sections), with a hair to
+        spare, and every coefficient finite. */
+    bool stable (const BiquadCoeffs& c) noexcept
+    {
+        constexpr double margin = 1.0e-12;
+        return std::isfinite (c.b0 + c.b1 + c.b2 + c.a1 + c.a2) && c.a2 < 1.0 - margin && std::abs (c.a1) < 1.0 + c.a2 - margin;
+    }
+
+    /** How far the section's poles stay from the unit circle: 1 - the largest pole radius. */
+    double poleMargin (const BiquadCoeffs& c) noexcept
+    {
+        const double disc = c.a1 * c.a1 - 4.0 * c.a2;
+        if (disc < 0.0) return (1.0 - c.a2) / (1.0 + std::sqrt (c.a2));   // complex pair, radius sqrt (a2)
+        return 1.0 - 0.5 * (std::abs (c.a1) + std::sqrt (disc));
+    }
+
+    /** An inverted section is used only if it is stable and its poles (the fitted zeros of the reciprocal section) come no
+        closer to the unit circle than half way from where the analog poles put them: a fit that lets a zero touch the circle
+        would ring as a needle-sharp resonance the analog section doesn't have. */
+    bool sound (const BiquadCoeffs& c, const AnalogSection& s, double fs) noexcept
+    {
+        if (! stable (c)) return false;
+        BiquadCoeffs analog;
+        placePoles (s, fs, analog);
+        return poleMargin (c) >= 0.5 * poleMargin (analog);
     }
 }
 
@@ -433,16 +504,21 @@ BiquadCoeffs matchSection (const AnalogSection& s, double fs) noexcept
 {
     // Cut-type sections (zeros below / sharper than the poles) are designed as the reciprocal boost
     // section and inverted: their poles then stay well below Nyquist and the match is far better.
+    // The boost section's zeros become the poles, though, and a fitted zero may touch the unit circle (a skirt
+    // very wide or close to Nyquist). If inverting doesn't give a sound section, it is designed the right way
+    // up, its poles straight from the analog ones: always inside. (No coefficient is clamped: holding b2 back
+    // alone once pushed a pole of very sharp, very low resonant shelves past z = 1.)
     if (! s.allPass)
     {
+        AnalogSection r;
+        bool reciprocal = false;
         if (s.firstOrder)
         {
             if (std::abs (s.n1) > 1.0e-15 && s.n0 > 0.0 && s.n0 / s.n1 < s.d0 * (1.0 - 1.0e-9))
             {
-                AnalogSection r;
                 r.firstOrder = true;
                 r.n1 = 1.0 / s.n1; r.n0 = s.d0 / s.n1; r.d1 = 1.0; r.d0 = s.n0 / s.n1;
-                return invert (matchCore (r, fs));
+                reciprocal = true;
             }
         }
         else if (s.n2 > 0.0 && s.n0 > 0.0 && s.n1 > 0.0)
@@ -452,11 +528,20 @@ BiquadCoeffs matchSection (const AnalogSection& s, double fs) noexcept
             const bool sameFreq = std::abs (wn - wd) < 1.0e-9 * wd;
             if ((! sameFreq && wn < wd) || (sameFreq && zn < zd))
             {
-                AnalogSection r;
                 r.n2 = 1.0 / s.n2; r.n1 = s.d1 / s.n2; r.n0 = s.d0 / s.n2;
                 r.d1 = s.n1 / s.n2; r.d0 = s.n0 / s.n2;
-                return invert (matchCore (r, fs));
+                reciprocal = true;
             }
+        }
+        if (reciprocal)
+        {
+            const auto c = invert (matchCore (r, fs));
+            if (sound (c, s, fs)) return c;
+            // The section the right way up, its poles straight from the analog ones: matched, or by the prewarped bilinear
+            // transform where that strays less from the analog section (the matched fit can miss DC by tens of dB when an
+            // overdamped section's lower pole lies far below the audio band).
+            const auto matched = matchCore (s, fs), warped = bilinear (s, fs);
+            return strayDb (matched, s, fs) <= strayDb (warped, s, fs) ? matched : warped;
         }
     }
     return matchCore (s, fs);

@@ -85,7 +85,8 @@ namespace eq
     Digital designDigital (const Analog&, double sampleRate, CutStyle = CutStyle::bilinear) noexcept;
     inline Digital designDigital (const EqBandSpec& s, double sampleRate, CutStyle style = CutStyle::bilinear) noexcept { return designDigital (designAnalog (s), sampleRate, style); }
 
-    /** Matched digital biquad for one analog section (exposed for tests / custom prototypes). */
+    /** Matched digital biquad for one analog section (exposed for tests / custom prototypes). Its poles are always
+        strictly inside the unit circle (analog poles in the left half plane), for any frequency, Q and sample rate. */
     BiquadCoeffs matchSection (const AnalogSection&, double sampleRate) noexcept;
 
     /** True if the shape uses gainDb. */
