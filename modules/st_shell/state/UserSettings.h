@@ -23,6 +23,19 @@ namespace userSettings
     void setFrameRateCapped (bool);
     /** Re-reads the cached settings from disk (another ST plug-in may have changed them). */
     void refreshCache();
+
+    /** Hears when settings change, so open editors can follow at once (message thread). Told straight away when this
+        plug-in changes one (any instance of it), and within about half a second when another ST plug-in or another
+        process (a host that runs plug-ins apart) changes the file: it is watched while anyone listens. */
+    struct Listener
+    {
+        virtual ~Listener() = default;
+        virtual void userSettingsChanged() = 0;
+    };
+    void addListener (Listener*);
+    void removeListener (Listener*);
+    /** Looks at the file now instead of at the next half-second check (tests). */
+    void checkForChanges();
 }
 
 } // namespace st

@@ -131,4 +131,7 @@ plugin (or `examples/MinimalPlugin`) so it's compiled and seen.
 ## Per-user settings — `state/UserSettings.h`
 
 `userSettings::getBool / setBool / getInt / setInt (key, ...)`: preferences of the person, shared by every instance and
-never part of a session or preset (tooltips, frame rate cap, ST EQ's frequency scale view).
+never part of a session or preset (tooltips, frame rate cap, ST EQ's frequency scale view). `userSettings::addListener`
+(a `Listener` with `userSettingsChanged()`, message thread) lets open editors follow a change at once: listeners hear
+straight away when any instance of the same plug-in changes a setting, and within about half a second when another ST
+plug-in or another process changes the file (it is watched while anyone listens).

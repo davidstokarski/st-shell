@@ -46,6 +46,7 @@ public:
     bool hasNotes() const noexcept { return notes; }
     /** While sweeping, the frequency is drawn gently onto nearby spectrum peaks. */
     void setSettleOnPeaks (bool b) { settle = b; }
+    bool settlesOnPeaks() const noexcept { return settle; }
     void setListening (bool);
     /** False hides the bracket and its grips (shapes without a Q). */
     void setQEnabled (bool);

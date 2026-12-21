@@ -25,6 +25,79 @@ static juce::PropertiesFile& file()
     return *f;
 }
 
+//==============================================================================
+namespace
+{
+    /** Exists while anyone listens: tells them about changes from here at once, and watches the file for changes from
+        other ST plug-ins or processes. */
+    struct Watcher : private juce::Timer
+    {
+        juce::ListenerList<Listener> listeners;
+        juce::Time seen = modified();
+        bool notifying = false;
+
+        Watcher() { startTimer (500); }
+        ~Watcher() override { stopTimer(); }
+
+        static juce::Time modified() { return file().getFile().getLastModificationTime(); }
+
+        void notify()
+        {
+            const juce::ScopedValueSetter<bool> busy (notifying, true);
+            listeners.call ([] (Listener& l) { l.userSettingsChanged(); });
+        }
+
+        void check()
+        {
+            const auto t = modified();
+            if (t == seen) return;
+            seen = t;
+            refreshCache();
+            notify();
+        }
+
+        void timerCallback() override { check(); }
+    };
+
+    std::unique_ptr<Watcher>& watcher()
+    {
+        static std::unique_ptr<Watcher> w;
+        return w;
+    }
+
+    /** This plug-in changed a setting (already saved). */
+    void changedHere()
+    {
+        if (auto& w = watcher())
+        {
+            w->seen = Watcher::modified();   // our own write: no second notice from the file check
+            w->notify();
+        }
+    }
+}
+
+void addListener (Listener* l)
+{
+    jassert (juce::MessageManager::existsAndIsCurrentThread());
+    auto& w = watcher();
+    if (w == nullptr) w = std::make_unique<Watcher>();
+    w->listeners.add (l);
+}
+
+void removeListener (Listener* l)
+{
+    auto& w = watcher();
+    if (w == nullptr) return;
+    w->listeners.remove (l);
+    if (w->listeners.isEmpty() && ! w->notifying) w.reset();
+}
+
+void checkForChanges()
+{
+    if (auto& w = watcher()) w->check();
+}
+
+//==============================================================================
 bool getBool (const juce::String& key, bool defaultValue)
 {
     auto& f = file();
@@ -35,8 +108,10 @@ bool getBool (const juce::String& key, bool defaultValue)
 void setBool (const juce::String& key, bool value)
 {
     auto& f = file();
+    f.reload();   // keep what other ST plug-ins saved in the meantime
     f.setValue (key, value);
     f.saveIfNeeded();
+    changedHere();
 }
 
 int getInt (const juce::String& key, int defaultValue)
@@ -49,8 +124,10 @@ int getInt (const juce::String& key, int defaultValue)
 void setInt (const juce::String& key, int value)
 {
     auto& f = file();
+    f.reload();
     f.setValue (key, value);
     f.saveIfNeeded();
+    changedHere();
 }
 
 static std::atomic<int>& frameCapCache() { static std::atomic<int> v { -1 }; return v; }
@@ -69,8 +146,8 @@ bool isFrameRateCapped() noexcept
 
 void setFrameRateCapped (bool b)
 {
+    frameCapCache().store (b ? 1 : 0, std::memory_order_relaxed);   // before listeners hear of it
     setBool (capFrameRate, b);
-    frameCapCache().store (b ? 1 : 0, std::memory_order_relaxed);
 }
 
 void refreshCache()
