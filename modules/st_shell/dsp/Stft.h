@@ -33,7 +33,9 @@ public:
     ~StftProcessor();
 
     void prepare (int fftOrder, int numMainChannels, int numSideChannels = 0);
-    void reset() noexcept;
+    /** Clears the history. framePhase (samples, any value; taken modulo the hop) brings the first frame that much
+        sooner, so frames fall where they did for a signal that used to arrive that much later. */
+    void reset (int framePhase = 0) noexcept;
     /** Frees everything (isPrepared() becomes false). Message thread. */
     void release();
 

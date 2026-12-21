@@ -57,12 +57,13 @@ void StftProcessor::release()
     mainIn = mainOut = sideIn = mainWork = sideWork = {};
 }
 
-void StftProcessor::reset() noexcept
+void StftProcessor::reset (int framePhase) noexcept
 {
     for (auto* v : { &mainIn, &mainOut, &sideIn, &mainWork, &sideWork })
         for (auto& b : *v) std::fill (b.begin(), b.end(), 0.0f);
-    writePos = 0;
-    hopCount = 0;
+    // the ring position runs with the hop count, so at each frame it is still a multiple of the hop
+    const int hop = N / 4;
+    writePos = hopCount = hop > 0 ? ((framePhase % hop) + hop) % hop : 0;
     sideReady.fill (false);
     sideZero.fill (true);
     wasSharedMain = false;
