@@ -118,16 +118,31 @@ public:
     /** Channels 0 and 1 side by side: the same result as process (0, left, n); process (1, right, n), for little more than
         one of them. */
     void process (float* left, float* right, int numSamples) noexcept;
+    /** Interleaved stereo Double2 buffer in place (settled/non-ramping cascades only; lets callers fuse multiple bands). */
+    void processDouble2 (Double2* io, int numSamples) noexcept;
     void advance() noexcept;
 
     int getNumSections() const noexcept { return target.numSections; }
     const eq::Digital& getDesign() const noexcept { return target; }
     /** True while a new design is still to be glided to. */
     bool isGliding() const noexcept { return ramping; }
+    /** True when the cascade is settled and passes audio through identically (0 dB / all-unity sections with zero state). */
+    bool isIdentity (int numChannels) noexcept;
+
+    struct StereoSection { const BlockSectionPlan* plan; double* s1L; double* s2L; double* s1R; double* s2R; };
+    struct MonoSection   { const BlockSectionPlan* plan; double* s1;  double* s2; };
+    /** Appends active non-identity sections of a settled cascade for fused cross-band batching. */
+    int collectStereoSections (StereoSection* out, int maxOut) noexcept;
+    int collectMonoSections (int ch, MonoSection* out, int maxOut) noexcept;
 
 private:
+    void ensurePlans() noexcept;
     eq::Digital current, target;
-    bool ramping = false;
+    bool ramping = false, plansDirty = true;
+    int steadyBlocks = 0;
+    std::array<BlockSectionPlan, eq::kMaxSections> plans {};
+    std::array<bool, eq::kMaxSections> identity {};
+    std::array<bool, eq::kMaxSections> unity {};
     std::array<std::array<double, 2>, eq::kMaxSections * kMaxChannels> state {};
 };
 

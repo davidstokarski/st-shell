@@ -816,25 +816,29 @@ void ModMatrix::advance (int numSamples) noexcept
     for (int i = 0; i < numSources; ++i)
         uiSourceValues[(size_t) i].store (sourceValues[(size_t) i], std::memory_order_relaxed);
 
-    // Per-target offsets
-    const int nt = juce::jmin ((int) targets.size(), (int) scratchOffsets.size());
-    std::fill (scratchOffsets.begin(), scratchOffsets.end(), 0.0f);
-    std::fill (scratchModulated.begin(), scratchModulated.end(), (std::uint8_t) 0);
-
-    for (int r = 0; r < numActiveRoutes; ++r)
+    // Per-target offsets: skip the full target sweep when no routings are active and targets are already cleared.
+    if (numActiveRoutes > 0 || hadActiveRoutes)
     {
-        const auto& route = activeRoutes[(size_t) r];
-        if (route.target < nt && route.source < numSources)
+        const int nt = juce::jmin ((int) targets.size(), (int) scratchOffsets.size());
+        std::fill (scratchOffsets.begin(), scratchOffsets.end(), 0.0f);
+        std::fill (scratchModulated.begin(), scratchModulated.end(), (std::uint8_t) 0);
+
+        for (int r = 0; r < numActiveRoutes; ++r)
         {
-            scratchOffsets[(size_t) route.target] += route.depth * sourceValues[(size_t) route.source];
-            scratchModulated[(size_t) route.target] = 1;
+            const auto& route = activeRoutes[(size_t) r];
+            if (route.target < nt && route.source < numSources)
+            {
+                scratchOffsets[(size_t) route.target] += route.depth * sourceValues[(size_t) route.source];
+                scratchModulated[(size_t) route.target] = 1;
+            }
         }
-    }
 
-    for (int t = 0; t < nt; ++t)
-    {
-        targets[(size_t) t]->offset.store (scratchOffsets[(size_t) t], std::memory_order_relaxed);
-        targets[(size_t) t]->modulated.store (scratchModulated[(size_t) t] != 0, std::memory_order_relaxed);
+        for (int t = 0; t < nt; ++t)
+        {
+            targets[(size_t) t]->offset.store (scratchOffsets[(size_t) t], std::memory_order_relaxed);
+            targets[(size_t) t]->modulated.store (scratchModulated[(size_t) t] != 0, std::memory_order_relaxed);
+        }
+        hadActiveRoutes = numActiveRoutes > 0;
     }
 
     samplesSinceTransport += numSamples;

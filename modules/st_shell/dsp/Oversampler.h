@@ -4,6 +4,8 @@
 #include <atomic>
 #include <vector>
 
+#include "BlockFilter.h"
+
 namespace st::dsp
 {
 
@@ -66,16 +68,22 @@ private:
         float centreTap = 0.5f;
         int order = 0;                               // of the full filter
         int pairHistory = 0, centreDelay = 0;        // samples (low rate) kept for each phase
-        std::vector<std::vector<float>> pairs, centre;   // per channel: [history][the block]
+        int pairCap = 0, centreCap = 0;
+        std::vector<std::vector<float>> pairs, centre;   // per channel: [history][rolling block]
+        std::vector<int> pairWrite, centreWrite;
 
         void prepare (float transitionWidth, float stopbandDb, int numChannels, int maxLowBlock, bool isUp);
         void reset() noexcept;
-        void filter (const float* x, float* out, int n) const noexcept;
     };
     struct Stage { HalfBand up, down; };
 
     /** First-order all-pass fractional delay (Thiran): y[n] = x[n-1] + a (x[n] - y[n-1]). */
-    struct Rounding { bool active = false; float coefficient = 0.0f; };
+    struct Rounding
+    {
+        bool active = false;
+        float coefficient = 0.0f;
+        BlockPolePlan plan;
+    };
 
     static void up (HalfBand&, int channel, const float* in, float* out, int numLow) noexcept;
     static void down (HalfBand&, int channel, const float* in, float* out, int numLow) noexcept;
@@ -85,7 +93,7 @@ private:
     std::array<std::vector<float*>, kMaxNumFactors> pointers;
     std::array<int, kMaxNumFactors> latencies {};
     std::array<Rounding, kMaxNumFactors> rounding {};
-    std::vector<std::array<float, 2>> roundingState;     // per channel: previous input, previous output
+    std::vector<double> roundingState;                   // per channel: allpass state s = x[n-1] - a * y[n-1]
     int numFactors = kNumFactors, numCh = 0;
     std::atomic<int> requestedIndex { 0 };
     int activeIndex = 0;

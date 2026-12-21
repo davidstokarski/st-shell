@@ -17,6 +17,7 @@
   #define ST_SIMD_SSE2 1
  #endif
 #endif
+#include <cstdint>
 
 /*  Simd — two small vector types for DSP inner loops: Double2 (a left / right pair of one filter, or two filters at once)
     and Float4 (four samples in a row).
@@ -30,6 +31,54 @@
 
 namespace st::dsp
 {
+
+/** Like juce::ScopedNoDenormals, but skips the serialising control-register write (msr fpcr / ldmxcsr) when
+    flush-to-zero is already active — which is true on every nested filter/stage call inside processBlock(). */
+struct FastNoDenormals
+{
+   #if defined (__aarch64__)
+    std::uint64_t saved = 0;
+    bool changed = false;
+    FastNoDenormals() noexcept
+    {
+        std::uint64_t fpcr;
+        __asm__ __volatile__ ("mrs %0, fpcr" : "=r" (fpcr));
+        constexpr std::uint64_t fz = (1ull << 24);
+        if ((fpcr & fz) == 0)
+        {
+            saved = fpcr;
+            changed = true;
+            __asm__ __volatile__ ("msr fpcr, %0" : : "r" (fpcr | fz));
+        }
+    }
+    ~FastNoDenormals() noexcept
+    {
+        if (changed)
+            __asm__ __volatile__ ("msr fpcr, %0" : : "r" (saved));
+    }
+   #elif defined (__SSE2__) || defined (ST_SIMD_SSE2)
+    unsigned int saved = 0;
+    bool changed = false;
+    FastNoDenormals() noexcept
+    {
+        const unsigned int csr = _mm_getcsr();
+        constexpr unsigned int fz = 0x8040u;
+        if ((csr & fz) != fz)
+        {
+            saved = csr;
+            changed = true;
+            _mm_setcsr (csr | fz);
+        }
+    }
+    ~FastNoDenormals() noexcept
+    {
+        if (changed)
+            _mm_setcsr (saved);
+    }
+   #else
+    FastNoDenormals() noexcept = default;
+   #endif
+};
 
 #if defined (__clang__) || defined (__GNUC__)
 
@@ -128,23 +177,56 @@ inline Float4 powerOfTwo (Float4 shifted) noexcept
 /** Four floats as two pairs of doubles, and back (rounded). */
 inline void widen (Float4 x, Double2& firstTwo, Double2& lastTwo) noexcept
 {
+   #if defined (__aarch64__)
+    firstTwo = (Double2) vcvt_f64_f32 (vget_low_f32 ((float32x4_t) x));
+    lastTwo = (Double2) vcvt_high_f64_f32 ((float32x4_t) x);
+   #else
     typedef float Float2 __attribute__ ((vector_size (8)));
     Float2 a, b;
     std::memcpy (&a, &x, sizeof (a));
     std::memcpy (&b, reinterpret_cast<const char*> (&x) + sizeof (a), sizeof (b));
     firstTwo = __builtin_convertvector (a, Double2);
     lastTwo = __builtin_convertvector (b, Double2);
+   #endif
 }
 inline Float4 narrow (Double2 firstTwo, Double2 lastTwo) noexcept
 {
+   #if defined (__aarch64__)
+    return (Float4) vcvt_high_f32_f64 (vcvt_f32_f64 ((float64x2_t) firstTwo), (float64x2_t) lastTwo);
+   #else
     typedef float Float2 __attribute__ ((vector_size (8)));
     const Float2 a = __builtin_convertvector (firstTwo, Float2), b = __builtin_convertvector (lastTwo, Float2);
     return Float4 { a[0], a[1], b[0], b[1] };
+   #endif
+}
+inline Double2 zipLow (Double2 a, Double2 b) noexcept
+{
+   #if defined (__aarch64__)
+    return (Double2) vzip1q_f64 ((float64x2_t) a, (float64x2_t) b);
+   #elif defined (__clang__)
+    return __builtin_shufflevector (a, b, 0, 2);
+   #else
+    return Double2 { a[0], b[0] };
+   #endif
+}
+inline Double2 zipHigh (Double2 a, Double2 b) noexcept
+{
+   #if defined (__aarch64__)
+    return (Double2) vzip2q_f64 ((float64x2_t) a, (float64x2_t) b);
+   #elif defined (__clang__)
+    return __builtin_shufflevector (a, b, 1, 3);
+   #else
+    return Double2 { a[1], b[1] };
+   #endif
 }
 inline Double2 roundToFloat (Double2 a) noexcept
 {
+   #if defined (__aarch64__)
+    return (Double2) vcvt_f64_f32 (vcvt_f32_f64 ((float64x2_t) a));
+   #else
     typedef float Float2 __attribute__ ((vector_size (8)));
     return __builtin_convertvector (__builtin_convertvector (a, Float2), Double2);
+   #endif
 }
 
 #elif defined (ST_SIMD_SSE2)
@@ -214,6 +296,8 @@ inline void widen (Float4 x, Double2& firstTwo, Double2& lastTwo) noexcept
     lastTwo = _mm_cvtps_pd (_mm_movehl_ps (x.v, x.v));
 }
 inline Float4 narrow (Double2 a, Double2 b) noexcept      { return _mm_movelh_ps (_mm_cvtpd_ps (a.v), _mm_cvtpd_ps (b.v)); }
+inline Double2 zipLow (Double2 a, Double2 b) noexcept     { return _mm_unpacklo_pd (a.v, b.v); }
+inline Double2 zipHigh (Double2 a, Double2 b) noexcept    { return _mm_unpackhi_pd (a.v, b.v); }
 inline Double2 roundToFloat (Double2 a) noexcept          { return _mm_cvtps_pd (_mm_cvtpd_ps (a.v)); }
 
 #else   // any other processor with this compiler: the same thing in plain code
@@ -271,6 +355,8 @@ inline Float4 splitExponent (Float4 x, Float4& exponent) noexcept
 inline Float4 powerOfTwo (Float4 shifted) noexcept        { for (auto& x : shifted.d) x = std::ldexp (1.0f, (int) (x - 12582912.0f)); return shifted; }
 inline void widen (Float4 x, Double2& a, Double2& b) noexcept { a = { { x.d[0], x.d[1] } }; b = { { x.d[2], x.d[3] } }; }
 inline Float4 narrow (Double2 a, Double2 b) noexcept      { return { { (float) a.d[0], (float) a.d[1], (float) b.d[0], (float) b.d[1] } }; }
+inline Double2 zipLow (Double2 a, Double2 b) noexcept     { return { { a.d[0], b.d[0] } }; }
+inline Double2 zipHigh (Double2 a, Double2 b) noexcept    { return { { a.d[1], b.d[1] } }; }
 inline Double2 roundToFloat (Double2 a) noexcept          { return { { (double) (float) a.d[0], (double) (float) a.d[1] } }; }
 
 #endif

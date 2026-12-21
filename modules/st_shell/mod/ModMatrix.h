@@ -138,6 +138,8 @@ public:
     /** Raw summed offset (normalised units, unclamped). */
     float getOffset (int targetIndex) const noexcept;
     bool isTargetModulated (int targetIndex) const noexcept;
+    /** Audio thread: true when at least one enabled modulation routing is active. */
+    bool hasActiveRoutes() const noexcept { return numActiveRoutes > 0 || pendingDirty.load (std::memory_order_relaxed); }
 
     //==============================================================================
     // UI feed (any thread).
@@ -204,6 +206,7 @@ private:
     std::vector<std::uint8_t> scratchModulated;  // per target
     std::vector<AudioRoute> activeRoutes;
     int numActiveRoutes = 0;
+    bool hadActiveRoutes = true;
     double sampleRate = 44100.0;
     bool prepared = false;
     std::uint32_t rngState = 0x9e3779b9u;

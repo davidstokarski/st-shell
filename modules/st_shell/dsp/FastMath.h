@@ -142,6 +142,42 @@ inline Float4 quickDbToGain (Float4 db) noexcept
     return ((a + f2 * b) + (f2 * f2) * (c + f2 * d)) * powerOfTwo (t);
 }
 
+/** exp(x) for four floats, clamped to [-87, 88]. */
+inline Float4 quickExp (Float4 x) noexcept
+{
+    x = larger (smaller (x, four (88.0f)), four (-87.0f));
+    const Float4 shift = four (12582912.0f);
+    const Float4 t = x * four (1.44269504088896341f) + shift;
+    const Float4 n = t - shift;
+    Float4 r = x - n * four (0.693359375f);
+    r = r + n * four (2.12194440e-4f);
+    const Float4 r2 = r * r;
+    const Float4 a = four (1.0f) + r;
+    const Float4 b = four (5.0000001201e-1f) + r * four (1.6666665459e-1f);
+    const Float4 c = four (4.1665795894e-2f) + r * four (8.3334519073e-3f);
+    const Float4 d = four (1.3981999507e-3f) + r * four (1.9875691500e-4f);
+    return (a + r2 * (b + r2 * (c + r2 * d))) * powerOfTwo (t);
+}
+
+/** tanh(x) for four floats (exact to ~1e-6). */
+inline Float4 quickTanh (Float4 x) noexcept
+{
+    const Float4 a = magnitude (x), z = x * x, z2 = z * z;
+    const Float4 c0 = four (-3.33332819422e-1f) + z * four (1.33314422036e-1f);
+    const Float4 c1 = four (-5.37397155531e-2f) + z * four (2.06390887954e-2f);
+    const Float4 p = c0 + z2 * (c1 + z2 * four (-5.70498872745e-3f));
+    const Float4 close = x + (x * z) * p;
+    const Float4 big = four (1.0f) - four (2.0f) / (quickExp (a + a) + four (1.0f));
+    const Float4 wide = ifLarger (four (0.0f), x, -big, big);
+    return ifLarger (four (0.625f), a, close, wide);
+}
+
+/** ln(x) for four positive normal floats. */
+inline Float4 quickLog (Float4 x) noexcept
+{
+    return quickGainToDb (x) * four (0.11512925464970228f);
+}
+
 /** base^exponent for base >= 0 (0 gives 0). */
 inline float quickPow (float base, float exponent) noexcept
 {
@@ -165,19 +201,55 @@ inline float quickGainToDb (float gain, float floorDb = -120.0f) noexcept
 /** out[i] = quickDbToGain (db[i]); out may be db. */
 inline void dbToGain (const float* db, float* out, int numSamples) noexcept
 {
-    for (int i = 0; i < numSamples; ++i) out[i] = quickDbToGain (db[i]);
+    const Float4 lo = four (-755.0f), hi = four (764.0f);
+    int i = 0;
+    for (; i + 8 <= numSamples; i += 8)
+    {
+        const Float4 a = larger (smaller (load4 (db + i), hi), lo);
+        const Float4 b = larger (smaller (load4 (db + i + 4), hi), lo);
+        store4 (out + i, quickDbToGain (a));
+        store4 (out + i + 4, quickDbToGain (b));
+    }
+    for (; i + 4 <= numSamples; i += 4)
+        store4 (out + i, quickDbToGain (larger (smaller (load4 (db + i), hi), lo)));
+    for (; i < numSamples; ++i)
+        out[i] = quickDbToGain (db[i]);
 }
 
 /** out[i] = quickGainToDb (gain[i]); out may be gain. */
 inline void gainToDb (const float* gain, float* out, int numSamples, float floorDb = -120.0f) noexcept
 {
-    for (int i = 0; i < numSamples; ++i) out[i] = quickGainToDb (gain[i], floorDb);
+    const Float4 tiny = four (1.0e-30f), floor = four (floorDb);
+    int i = 0;
+    for (; i + 8 <= numSamples; i += 8)
+    {
+        const Float4 a = larger (load4 (gain + i), tiny);
+        const Float4 b = larger (load4 (gain + i + 4), tiny);
+        store4 (out + i, larger (quickGainToDb (a), floor));
+        store4 (out + i + 4, larger (quickGainToDb (b), floor));
+    }
+    for (; i + 4 <= numSamples; i += 4)
+        store4 (out + i, larger (quickGainToDb (larger (load4 (gain + i), tiny)), floor));
+    for (; i < numSamples; ++i)
+        out[i] = quickGainToDb (gain[i], floorDb);
 }
 
 /** data[i] *= gain of db[i] (a gain computer's result applied to audio). */
 inline void applyGainDb (float* data, const float* db, int numSamples) noexcept
 {
-    for (int i = 0; i < numSamples; ++i) data[i] *= quickDbToGain (db[i]);
+    const Float4 lo = four (-755.0f), hi = four (764.0f);
+    int i = 0;
+    for (; i + 8 <= numSamples; i += 8)
+    {
+        const Float4 ga = quickDbToGain (larger (smaller (load4 (db + i), hi), lo));
+        const Float4 gb = quickDbToGain (larger (smaller (load4 (db + i + 4), hi), lo));
+        store4 (data + i, load4 (data + i) * ga);
+        store4 (data + i + 4, load4 (data + i + 4) * gb);
+    }
+    for (; i + 4 <= numSamples; i += 4)
+        store4 (data + i, load4 (data + i) * quickDbToGain (larger (smaller (load4 (db + i), hi), lo)));
+    for (; i < numSamples; ++i)
+        data[i] *= quickDbToGain (db[i]);
 }
 
 } // namespace st::dsp

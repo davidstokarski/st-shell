@@ -390,6 +390,7 @@ struct Reverb::Slot
 
         springSize = nextPow2 (ms (maxSpring * 1.12f + 1.0f) + 16);
         springMask = springSize - 1;
+        springWp &= springMask;   // prepared again at a lower rate, the line is shorter than where it was written
         springLine.assign ((size_t) (kSpringLoops * springSize), 0.0f);
         springK = std::max (1, (int) std::lround (fs / (2.0 * kSpringFcHz)));
         ringSize = std::max (16, springK);
@@ -1343,7 +1344,7 @@ void Reverb::process (const float* inL, const float* inR, float* outL, float* ou
         std::fill (outR, outR + numSamples, 0.0f);
         return;
     }
-    juce::ScopedNoDenormals noDenormals;
+    FastNoDenormals noDenormals;
     for (int start = 0; start < numSamples; start += maxBlock)
     {
         const int n = std::min (maxBlock, numSamples - start);

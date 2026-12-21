@@ -25,9 +25,32 @@ public:
     /** re / im are overwritten. */
     void inverse (float* re, float* im, float* time) noexcept;
 
+    /** Unscaled transforms (skip the post-FFT scaling passes where callers can fold the factor into a window or IR).
+        Multiply forwardUnscaled output by forwardScale() and inverseUnscaled output by inverseScale() for exact parity. */
+    void forwardUnscaled (const float* time, float* re, float* im) noexcept;
+    void inverseUnscaled (float* re, float* im, float* time) noexcept;
+    /** Inverse unscaled writing only the second half [N/2 .. N-1] (overlap-save convolver); skips half the unpack + copy. */
+    void inverseSecondHalfUnscaled (float* re, float* im, float* secondHalf) noexcept;
+    /** True when in-place split-complex time-domain layout (even samples in re, odd in im) is supported natively. */
+    static constexpr bool supportsSplitTime() noexcept
+    {
+       #if JUCE_MAC || JUCE_IOS
+        return true;
+       #else
+        return false;
+       #endif
+    }
+    /** In-place split-complex FFT when caller already packed even/odd time samples into re/im (supported if supportsSplitTime()). */
+    void forwardSplitUnscaled (float* re, float* im) noexcept;
+    void inverseSplitUnscaled (float* re, float* im) noexcept;
+    float forwardScale() const noexcept;
+    float inverseScale() const noexcept;
+
     /** The same with N / 2 + 1 bins as (re, im) pairs: DC .. Nyquist. */
     void forwardPairs (const float* time, float* bins) noexcept;
     void inversePairs (const float* bins, float* time) noexcept;
+    void forwardPairsUnscaled (const float* time, float* bins) noexcept;
+    void inversePairsUnscaled (const float* bins, float* time) noexcept;
 
 private:
     struct Impl;

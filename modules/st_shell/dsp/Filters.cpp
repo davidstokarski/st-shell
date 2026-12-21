@@ -83,38 +83,14 @@ std::complex<double> BiquadCoeffs::response (double hz, double sampleRate) const
 }
 
 //==============================================================================
-// The filters as state-space systems, for blocks (see BlockFilter.h)
+// Biquad block processing
 //==============================================================================
-BlockSection Biquad::section() const noexcept
-{
-    const auto& k = coeffs;
-    return { -k.a1, 1.0, -k.a2, 0.0, k.b1 - k.a1 * k.b0, k.b2 - k.a2 * k.b0, 1.0, 0.0, k.b0 };
-}
-
-BlockSection Svf::section() const noexcept
-{
-    return { 2.0 * c.a1 - 1.0, -2.0 * c.a2, 2.0 * c.a2, 1.0 - 2.0 * c.a3, 2.0 * c.a2, 2.0 * c.a3,
-             c.m1 * c.a1 + c.m2 * c.a2, c.m2 * (1.0 - c.a3) - c.m1 * c.a2, c.m0 + c.m1 * c.a2 + c.m2 * c.a3 };
-}
-
-BlockPole OnePole::pole() const noexcept
-{
-    const double a = 1.0 - 2.0 * G, b = 2.0 * G;
-    switch (type)
-    {
-        case OnePoleType::lowPass:  return { a, b, 1.0 - G, G };
-        case OnePoleType::highPass: return { a, b, G - 1.0, 1.0 - G };
-        case OnePoleType::allPass:  return { a, b, 2.0 - 2.0 * G, 2.0 * G - 1.0 };
-    }
-    return {};
-}
-
 void Biquad::process (float* data, int numSamples, int channel) noexcept
 {
-    juce::ScopedNoDenormals noDenormals;
+    FastNoDenormals noDenormals;
     if (numSamples >= kBlockFrom)
     {
-        section().process (s1[(size_t) channel], s2[(size_t) channel], data, numSamples);
+        getPlan().processMono (s1[(size_t) channel], s2[(size_t) channel], data, numSamples);
         return;
     }
     double z1 = s1[(size_t) channel], z2 = s2[(size_t) channel];
@@ -133,13 +109,10 @@ void Biquad::process (float* data, int numSamples, int channel) noexcept
 
 void Biquad::process (float* left, float* right, int numSamples) noexcept
 {
-    juce::ScopedNoDenormals noDenormals;
+    FastNoDenormals noDenormals;
     if (numSamples >= kBlockFrom)
     {
-        double* const a[] { &s1[0], &s1[1] };
-        double* const b[] { &s2[0], &s2[1] };
-        float* const x[] { left, right };
-        section().process<2> (a, b, x, numSamples);
+        getPlan().processStereo (s1[0], s2[0], s1[1], s2[1], left, right, numSamples);
         return;
     }
     Double2 z1 = pair (s1[0], s1[1]), z2 = pair (s2[0], s2[1]);
@@ -170,6 +143,135 @@ void Biquad::process (juce::AudioBuffer<float>& buffer, int numSamples) noexcept
     }
     for (; ch < chans; ++ch)
         process (buffer.getWritePointer (ch), numSamples, ch);
+}
+
+void Biquad::processCascade (Biquad* const* filters, int count, float* data, int numSamples, int channel) noexcept
+{
+    if (count <= 0 || numSamples <= 0)
+        return;
+    FastNoDenormals noDenormals;
+    const auto ch = (size_t) channel;
+    int idx = 0;
+    while (idx < count)
+    {
+        const int rem = count - idx;
+        if (rem >= 4)
+        {
+            const BlockSectionPlan* plans[4] { &filters[idx]->getPlan(), &filters[idx + 1]->getPlan(),
+                                               &filters[idx + 2]->getPlan(), &filters[idx + 3]->getPlan() };
+            double* s1p[4] { &filters[idx]->s1[ch], &filters[idx + 1]->s1[ch],
+                             &filters[idx + 2]->s1[ch], &filters[idx + 3]->s1[ch] };
+            double* s2p[4] { &filters[idx]->s2[ch], &filters[idx + 1]->s2[ch],
+                             &filters[idx + 2]->s2[ch], &filters[idx + 3]->s2[ch] };
+            BlockSectionPlan::processMonoTdfCascade<4> (plans, s1p, s2p, data, numSamples);
+            idx += 4;
+        }
+        else if (rem == 3)
+        {
+            const BlockSectionPlan* plans[3] { &filters[idx]->getPlan(), &filters[idx + 1]->getPlan(), &filters[idx + 2]->getPlan() };
+            double* s1p[3] { &filters[idx]->s1[ch], &filters[idx + 1]->s1[ch], &filters[idx + 2]->s1[ch] };
+            double* s2p[3] { &filters[idx]->s2[ch], &filters[idx + 1]->s2[ch], &filters[idx + 2]->s2[ch] };
+            BlockSectionPlan::processMonoTdfCascade<3> (plans, s1p, s2p, data, numSamples);
+            idx += 3;
+        }
+        else if (rem == 2)
+        {
+            const BlockSectionPlan* plans[2] { &filters[idx]->getPlan(), &filters[idx + 1]->getPlan() };
+            double* s1p[2] { &filters[idx]->s1[ch], &filters[idx + 1]->s1[ch] };
+            double* s2p[2] { &filters[idx]->s2[ch], &filters[idx + 1]->s2[ch] };
+            BlockSectionPlan::processMonoTdfCascade<2> (plans, s1p, s2p, data, numSamples);
+            idx += 2;
+        }
+        else
+        {
+            filters[idx]->process (data, numSamples, channel);
+            ++idx;
+        }
+    }
+}
+
+void Biquad::processCascade (Biquad* const* filters, int count, float* left, float* right, int numSamples) noexcept
+{
+    if (count <= 0 || numSamples <= 0)
+        return;
+    if (count == 1)
+    {
+        filters[0]->process (left, right, numSamples);
+        return;
+    }
+    FastNoDenormals noDenormals;
+    constexpr int kTile = 64;
+    Double2 io[kTile];
+    for (int off = 0; off < numSamples; off += kTile)
+    {
+        const int m = std::min (kTile, numSamples - off);
+        int i = 0;
+        for (; i + 4 <= m; i += 4)
+        {
+            Double2 l01, l23, r01, r23;
+            widen (load4 (left + off + i), l01, l23);
+            widen (load4 (right + off + i), r01, r23);
+            io[i]     = zipLow (l01, r01);
+            io[i + 1] = zipHigh (l01, r01);
+            io[i + 2] = zipLow (l23, r23);
+            io[i + 3] = zipHigh (l23, r23);
+        }
+        for (; i < m; ++i) io[i] = pair ((double) left[off + i], (double) right[off + i]);
+
+        int idx = 0;
+        while (idx < count)
+        {
+            const int rem = count - idx;
+            auto runN = [&] (auto tag)
+            {
+                constexpr int N = decltype (tag)::value;
+                const BlockSectionPlan* plans[N];
+                Double2 s1v[N], s2v[N];
+                Double2* s1p[N];
+                Double2* s2p[N];
+                for (int s = 0; s < N; ++s)
+                {
+                    auto* f = filters[idx + s];
+                    plans[s] = &f->getPlan();
+                    s1v[s] = pair (f->s1[0], f->s1[1]);
+                    s2v[s] = pair (f->s2[0], f->s2[1]);
+                    s1p[s] = &s1v[s];
+                    s2p[s] = &s2v[s];
+                }
+                BlockSectionPlan::processDouble2TdfCascade<N> (plans, s1p, s2p, io, m);
+                for (int s = 0; s < N; ++s)
+                {
+                    auto* f = filters[idx + s];
+                    f->s1[0] = flushDenormal (first (s1v[s]));  f->s1[1] = flushDenormal (second (s1v[s]));
+                    f->s2[0] = flushDenormal (first (s2v[s]));  f->s2[1] = flushDenormal (second (s2v[s]));
+                }
+                idx += N;
+            };
+            if (rem >= 4)      runN (std::integral_constant<int, 4> {});
+            else if (rem == 3) runN (std::integral_constant<int, 3> {});
+            else if (rem == 2) runN (std::integral_constant<int, 2> {});
+            else
+            {
+                auto* f = filters[idx++];
+                Double2 s1v = pair (f->s1[0], f->s1[1]), s2v = pair (f->s2[0], f->s2[1]);
+                f->getPlan().processDouble2 (s1v, s2v, io, m);
+                f->s1[0] = flushDenormal (first (s1v));  f->s1[1] = flushDenormal (second (s1v));
+                f->s2[0] = flushDenormal (first (s2v));  f->s2[1] = flushDenormal (second (s2v));
+            }
+        }
+
+        i = 0;
+        for (; i + 4 <= m; i += 4)
+        {
+            store4 (left + off + i,  narrow (zipLow (io[i], io[i + 1]),  zipLow (io[i + 2], io[i + 3])));
+            store4 (right + off + i, narrow (zipHigh (io[i], io[i + 1]), zipHigh (io[i + 2], io[i + 3])));
+        }
+        for (; i < m; ++i)
+        {
+            left[off + i]  = (float) first (io[i]);
+            right[off + i] = (float) second (io[i]);
+        }
+    }
 }
 
 //==============================================================================
@@ -228,10 +330,10 @@ std::complex<double> SvfCoeffs::response (double hz, double sampleRate) const no
 
 void Svf::process (float* data, int numSamples, int channel) noexcept
 {
-    juce::ScopedNoDenormals noDenormals;
+    FastNoDenormals noDenormals;
     if (numSamples >= kBlockFrom)
     {
-        section().process (ic1[(size_t) channel], ic2[(size_t) channel], data, numSamples);
+        getPlan().processMono (ic1[(size_t) channel], ic2[(size_t) channel], data, numSamples);
         return;
     }
     const auto k = c;
@@ -252,13 +354,10 @@ void Svf::process (float* data, int numSamples, int channel) noexcept
 
 void Svf::process (float* left, float* right, int numSamples) noexcept
 {
-    juce::ScopedNoDenormals noDenormals;
+    FastNoDenormals noDenormals;
     if (numSamples >= kBlockFrom)
     {
-        double* const a[] { &ic1[0], &ic1[1] };
-        double* const b[] { &ic2[0], &ic2[1] };
-        float* const x[] { left, right };
-        section().process<2> (a, b, x, numSamples);
+        getPlan().processStereo (ic1[0], ic2[0], ic1[1], ic2[1], left, right, numSamples);
         return;
     }
     Double2 s1 = pair (ic1[0], ic1[1]), s2 = pair (ic2[0], ic2[1]);
@@ -299,10 +398,10 @@ void Svf::process (juce::AudioBuffer<float>& buffer, int numSamples) noexcept
 //==============================================================================
 void OnePole::process (float* data, int numSamples, int channel) noexcept
 {
-    juce::ScopedNoDenormals noDenormals;
+    FastNoDenormals noDenormals;
     if (numSamples >= kBlockFrom)
     {
-        pole().process (state[(size_t) channel], data, numSamples);
+        getPlan().processMono (state[(size_t) channel], data, numSamples);
         return;
     }
     for (int i = 0; i < numSamples; ++i)
@@ -312,12 +411,10 @@ void OnePole::process (float* data, int numSamples, int channel) noexcept
 
 void OnePole::process (float* left, float* right, int numSamples) noexcept
 {
-    juce::ScopedNoDenormals noDenormals;
+    FastNoDenormals noDenormals;
     if (numSamples >= kBlockFrom)
     {
-        double* const s[] { &state[0], &state[1] };
-        float* const x[] { left, right };
-        pole().process<2> (s, x, numSamples);
+        getPlan().processStereo (state[0], state[1], left, right, numSamples);
         return;
     }
     Double2 s = pair (state[0], state[1]);
@@ -384,6 +481,7 @@ void TiltFilter::updateCoeffs (float tilt) noexcept
     G = wp / (1.0 + wp);
     gainHi = gHi;
     gainLo = 1.0 / gHi;
+    planDirty = true;
 }
 
 std::complex<double> TiltFilter::getResponse (double sampleRate, double pivotHz, float tilt, float maxGainDb, double evalHz) noexcept
@@ -397,13 +495,25 @@ std::complex<double> TiltFilter::getResponse (double sampleRate, double pivotHz,
 
 void TiltFilter::process (juce::AudioBuffer<float>& buffer, int numSamples) noexcept
 {
-    juce::ScopedNoDenormals noDenormals;
+    FastNoDenormals noDenormals;
     const int chans = std::min (numCh, buffer.getNumChannels());
 
     if (! smoother.isSmoothing())
     {
         if (! juce::exactlyEqual (smoother.getCurrent(), lastTilt))
             updateCoeffs (smoother.getCurrent());
+        if (numSamples >= kBlockFrom)
+        {
+            const auto& p = getPlan();
+            for (int ch = 0; ch < chans; ch += 2)
+            {
+                if (ch + 1 < chans)
+                    p.processStereo (state[(size_t) ch], state[(size_t) ch + 1], buffer.getWritePointer (ch), buffer.getWritePointer (ch + 1), numSamples);
+                else
+                    p.processMono (state[(size_t) ch], buffer.getWritePointer (ch), numSamples);
+            }
+            return;
+        }
         for (int ch = 0; ch < chans; ch += 2)
         {
             auto* a = buffer.getWritePointer (ch);
@@ -448,7 +558,7 @@ void TiltFilter::process (juce::AudioBuffer<float>& buffer, int numSamples) noex
 
 void TiltFilter::process (juce::AudioBuffer<float>& buffer, int numSamples, const float* tiltPerSample) noexcept
 {
-    juce::ScopedNoDenormals noDenormals;
+    FastNoDenormals noDenormals;
     const int chans = std::min (numCh, buffer.getNumChannels());
 
     for (int i = 0; i < numSamples; ++i)

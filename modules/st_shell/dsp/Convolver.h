@@ -57,8 +57,10 @@ public:
     void process (float* const* channels, int numChannels, int numSamples) noexcept;
 
 private:
-    static constexpr int kSmall = 64;         // partition of the taps between the first ones and P
+    static constexpr int kSmall = 128;        // smallest FFT stage partition
     static constexpr int kMostDirect = 128;   // an IR up to this long runs sample by sample as a whole
+    static constexpr int kMaxStageSize = 4096;
+    static constexpr int kMaxStages = 6;
 
     /** Taps [firstTap, firstTap + parts * size) as `parts` partitions; what it puts out is due one partition later,
         which is in time for firstTap = size, and late by one partition for firstTap = 0. */
@@ -68,8 +70,11 @@ private:
         std::unique_ptr<RealFft> fft, writerFft;
         std::array<std::vector<float>, 2> in, out, outOld;   // in: sliding window of 2 * size
         std::array<std::vector<float>, 2> fdl;               // [part][re, im] ring per input channel
+        std::array<std::vector<float>, 2> hist;              // raw input history for waking skipped small stages
         std::array<std::vector<float>, 2> acc;
         std::vector<float> time;
+        bool fdlWarm = true, outNonZero = false, outOldNonZero = false;
+        int histPos = 0;
 
         void prepare (int partition, int first, int numParts, int channels);
         void reset() noexcept;
@@ -78,13 +83,17 @@ private:
     {
         Routing routing = Routing::mono;
         int numIrs = 0;
-        std::array<int, 2> used {};                        // partitions in use, per stage
-        std::array<std::vector<float>, 2> spectra;         // per stage: [ir][part][re, im]
-        std::array<std::vector<float>, 4> first;           // the taps that run sample by sample
+        int firstStart = 0, firstLen = 0;                           // active non-zero tap span inside [0, direct)
+        std::array<int, kMaxStages> used {};                        // partitions in use, per stage
+        std::array<uint64_t, kMaxStages> activeMask {};             // bit p set if partition p has L1 >= 2e-8
+        std::array<bool, kMaxStages> stageActive {};                // true if any partition in stage is non-zero
+        std::array<std::vector<float>, kMaxStages> spectra;         // per stage: [ir][part][re, im]
+        std::array<std::vector<float>, 4> first;                    // the taps that run sample by sample
+        std::array<std::vector<float>, 4> firstRev;                 // reversed active first taps [firstStart..firstStart+firstLen)
     };
 
     int P = 0, latency = 0, maxLength = 0, numCh = 0, maxIrCount = 1, direct = 0, numStages = 0, step = 0;
-    std::array<Stage, 2> stages;                           // [0] partitions of P, [1] small ones
+    std::array<Stage, kMaxStages> stages;                           // [0] P, [1] 256 (optional), [2] 64 (optional)
     std::array<Slot, 4> slots;
     std::atomic<int> shared { 2 };
     int writerSlot = 3, activeSlot = 0, prevSlot = 1;
@@ -95,14 +104,15 @@ private:
     bool fading = false;
     std::array<std::vector<float>, 2> past;                // input for the first taps, in a row
     int pastAt = 0;
-    std::vector<float> fadeWork;
+    std::vector<float> fadeWork, directTmp;
     std::array<std::vector<float>, 2> middle;              // midSide: the input of the first taps as mid and side
 
     std::vector<float> writerWork;
 
     void boundary() noexcept;
     void run (int stage) noexcept;
-    void produce (int stage, const Slot&, std::array<std::vector<float>, 2>& dest) noexcept;
+    void warmStageFdl (int stage) noexcept;
+    bool produce (int stage, const Slot&, std::array<std::vector<float>, 2>& dest) noexcept;
     void gather (float* const* dest, int numChannels, int numSamples, bool old) noexcept;
     void firstTaps (const Slot&, float* const* dest, int numChannels, int numSamples) noexcept;
 

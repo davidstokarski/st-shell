@@ -64,14 +64,14 @@ float UpDownCompressor::curveGainDb (float x, const Curve& c) noexcept
     return g * c.depth;
 }
 
-/** curveGainDb() without branches: in a loop over a block four samples are worked out at once. Same result. */
+/** curveGainDb() without branches: precomputed reciprocals, zero divisions. */
 inline float UpDownCompressor::blockGainDb (float x, const Curve& c) noexcept
 {
-    const float W = c.knee, half = 0.5f * W, twoW = 2.0f * W;
+    const float W = c.knee, half = 0.5f * W, invTwoW = c.invTwoW;
     auto bend = [=] (float d, float slope)
     {
         const float t = d + half;
-        const float inKnee = slope * t * t / twoW;
+        const float inKnee = slope * t * t * invTwoW;
         const float past = d > 0.0f ? slope * d : 0.0f;
         const bool knee = W > 0.0f && 2.0f * std::abs (d) <= W;
         return knee ? inKnee : past;
@@ -79,7 +79,7 @@ inline float UpDownCompressor::blockGainDb (float x, const Curve& c) noexcept
     const float down = bend (x - c.downT, c.downSlope);
     float u = bend (c.upT - x, c.upSlope);
     u = u < c.maxUp ? u : c.maxUp;
-    float t = (x - c.floorDb) / c.fadeDb;
+    float t = (x - c.floorDb) * c.invFadeDb;
     t = t < 0.0f ? 0.0f : t;
     t = t > 1.0f ? 1.0f : t;
     const float faded = u * (t * t * (3.0f - 2.0f * t));
@@ -88,22 +88,58 @@ inline float UpDownCompressor::blockGainDb (float x, const Curve& c) noexcept
     return (u > 0.0f ? down + up : down) * c.depth;
 }
 
+inline Float4 UpDownCompressor::blockGainDb4 (Float4 x, const Curve& c) noexcept
+{
+    const Float4 zero = four (0.0f), one = four (1.0f), two = four (2.0f);
+    const Float4 W = four (c.knee), half = four (0.5f * c.knee), invTwoW = four (c.invTwoW);
+    const bool hasKnee = c.knee > 0.0f;
+    auto bend = [&] (Float4 d, Float4 slope) noexcept
+    {
+        const Float4 past = ifLarger (d, zero, slope * d, zero);
+        if (! hasKnee) return past;
+        const Float4 t = d + half;
+        const Float4 inKnee = slope * (t * t) * invTwoW;
+        // in knee iff 2*|d| <= W, i.e. !(2*|d| > W)
+        return ifLarger (two * magnitude (d), W, past, inKnee);
+    };
+    const Float4 down = bend (x - four (c.downT), four (c.downSlope));
+    Float4 u = smaller (bend (four (c.upT) - x, four (c.upSlope)), four (c.maxUp));
+    Float4 up;
+    if (c.fadeDb > 0.0f)
+    {
+        Float4 t = smaller (larger ((x - four (c.floorDb)) * four (c.invFadeDb), zero), one);
+        up = u * (t * t * (four (3.0f) - two * t));
+    }
+    else
+    {
+        up = ifLarger (x, four (c.floorDb), u, zero);
+    }
+    const Float4 total = ifLarger (u, zero, down + up, down);
+    return total * four (c.depth);
+}
+
 float UpDownCompressor::computeStaticGainDb (float inputDb, const Params& p) noexcept
 {
+    const float knee = std::max (0.0f, p.kneeDb);
+    const float fade = std::max (0.0f, p.upwardFloorFadeDb);
     const Curve c { p.downThresholdDb, inverseRatio (p.downRatio) - 1.0f,
                     p.upThresholdDb,   1.0f - inverseRatio (p.upRatio),
-                    std::max (0.0f, p.kneeDb), std::max (0.0f, p.maxUpwardGainDb),
-                    p.upwardFloorDb, std::max (0.0f, p.upwardFloorFadeDb),
+                    knee, knee > 0.0f ? 0.5f / knee : 0.0f,
+                    std::max (0.0f, p.maxUpwardGainDb),
+                    p.upwardFloorDb, fade, fade > 0.0f ? 1.0f / fade : 0.0f,
                     std::clamp (p.depth, -1.0f, 1.0f) };
     return curveGainDb (inputDb, c);
 }
 
 UpDownCompressor::Curve UpDownCompressor::currentCurve() const noexcept
 {
+    const float knee = smoothers[sKnee].getCurrent();
+    const float fade = std::max (0.0f, params.upwardFloorFadeDb);
     return { smoothers[sDownT].getCurrent(), smoothers[sDownSlope].getCurrent(),
              smoothers[sUpT].getCurrent(),   smoothers[sUpSlope].getCurrent(),
-             smoothers[sKnee].getCurrent(),  smoothers[sMaxUp].getCurrent(),
-             params.upwardFloorDb, std::max (0.0f, params.upwardFloorFadeDb),
+             knee, knee > 0.0f ? 0.5f / knee : 0.0f,
+             smoothers[sMaxUp].getCurrent(),
+             params.upwardFloorDb, fade, fade > 0.0f ? 1.0f / fade : 0.0f,
              smoothers[sDepth].getCurrent() };
 }
 
@@ -132,6 +168,7 @@ void UpDownCompressor::updateBallistics() noexcept
     attCoeff = onePoleCoeff (params.attackMs, fs);
     relCoeff = onePoleCoeff (params.releaseMs, fs);
     rmsCoeff = onePoleCoeff (std::max (0.1f, params.rmsWindowMs), fs);
+    rmsPlan.set (1.0 - (double) rmsCoeff, (double) rmsCoeff, 1.0 - (double) rmsCoeff, (double) rmsCoeff);
 }
 
 void UpDownCompressor::setParams (const Params& p) noexcept
@@ -162,7 +199,7 @@ void UpDownCompressor::setParams (const Params& p) noexcept
 //==============================================================================
 void UpDownCompressor::process (juce::AudioBuffer<float>& audio, int numSamples, const juce::AudioBuffer<float>* detector) noexcept
 {
-    juce::ScopedNoDenormals noDenormals;
+    FastNoDenormals noDenormals;
     firstBlock = false;
 
     const int chans = std::min (numCh, audio.getNumChannels());
@@ -256,63 +293,205 @@ void UpDownCompressor::processSteady (float* const* out, const float* const* det
     const Curve curve = currentCurve();
     const float link = smoothers[sLink].getCurrent(), blend = smoothers[sBlend].getCurrent();
     const float rms = rmsCoeff, att = attCoeff, rel = relCoeff;
-    float level[kMaxChannels][kPiece], loudest[kPiece];
-    std::fill_n (loudest, n, 0.0f);
+    alignas (16) float level[kMaxChannels][kPiece], loudest[kPiece];
 
-    auto detect = [=] (float x, float& ms)
-    {
-        const float a = std::abs (x);
-        ms += rms * (x * x - ms);
-        return blend > 0.0f ? a + blend * (std::sqrt (ms) - a) : a;
-    };
-    auto follow = [=] (float d, float max, float& e)
+    auto follow = [=] (float d, float max, float& e) noexcept
     {
         const float dl = d + link * (max - d);
         e += (dl > e ? att : rel) * (dl - e);
         return e;
     };
 
-    if (chans == 2)   // both in one loop: the processor overlaps them
+    if (chans == 2)
     {
         const float* a = det[0];
         const float* b = det[1];
-        float m0 = meanSq[0], m1 = meanSq[1], e0 = env[0], e1 = env[1];
-        for (int i = 0; i < n; ++i)
+        float e0 = env[0], e1 = env[1];
+        const bool sharedGain = link >= 1.0f && juce::exactlyEqual (e0, e1);
+        if (blend > 0.0f)
         {
-            const float l = detect (a[i], m0), r = detect (b[i], m1);
-            const float max = std::max (l, r);
-            level[0][i] = follow (l, max, e0);
-            level[1][i] = follow (r, max, e1);
+            // Mean-square filter is an LTI 1-pole; run via cached BlockPolePlan in stereo, then SIMD sqrt + blend.
+            alignas (16) float sq0[kPiece], sq1[kPiece];
+            int i = 0;
+            for (; i + 4 <= n; i += 4)
+            {
+                const Float4 va = load4 (a + i), vb = load4 (b + i);
+                store4 (sq0 + i, va * va);
+                store4 (sq1 + i, vb * vb);
+            }
+            for (; i < n; ++i) { sq0[i] = a[i] * a[i]; sq1[i] = b[i] * b[i]; }
+            double m0 = meanSq[0], m1 = meanSq[1];
+            rmsPlan.processStereo (m0, m1, sq0, sq1, n);
+            meanSq[0] = (float) m0; meanSq[1] = (float) m1;
+
+            const Float4 vb = four (blend), vZero = four (0.0f);
+            i = 0;
+            for (; i + 4 <= n; i += 4)
+            {
+                const Float4 aa = magnitude (load4 (a + i)), ab = magnitude (load4 (b + i));
+                const Float4 r0 = squareRoot (larger (load4 (sq0 + i), vZero));
+                const Float4 r1 = squareRoot (larger (load4 (sq1 + i), vZero));
+                store4 (sq0 + i, aa + vb * (r0 - aa));
+                store4 (sq1 + i, ab + vb * (r1 - ab));
+            }
+            for (; i < n; ++i)
+            {
+                const float aa = std::abs (a[i]), ab = std::abs (b[i]);
+                sq0[i] = aa + blend * (std::sqrt (std::max (0.0f, sq0[i])) - aa);
+                sq1[i] = ab + blend * (std::sqrt (std::max (0.0f, sq1[i])) - ab);
+            }
+            if (sharedGain)
+            {
+                for (int k = 0; k < n; ++k)
+                {
+                    const float mx = sq0[k] > sq1[k] ? sq0[k] : sq1[k];
+                    e0 += (mx > e0 ? att : rel) * (mx - e0);
+                    level[0][k] = e0;
+                }
+                env[0] = env[1] = e0;
+            }
+            else
+            {
+                for (int k = 0; k < n; ++k)
+                {
+                    const float l = sq0[k], r = sq1[k], mx = l > r ? l : r;
+                    level[0][k] = follow (l, mx, e0);
+                    level[1][k] = follow (r, mx, e1);
+                }
+                env[0] = e0; env[1] = e1;
+            }
         }
-        meanSq[0] = m0; meanSq[1] = m1;
-        env[0] = e0; env[1] = e1;
+        else
+        {
+            double m0 = meanSq[0], m1 = meanSq[1];
+            rmsPlan.advanceStereoSquared (m0, m1, a, b, n);
+            meanSq[0] = (float) m0; meanSq[1] = (float) m1;
+            if (sharedGain)
+            {
+                for (int k = 0; k < n; ++k)
+                {
+                    const float l = std::abs (a[k]), r = std::abs (b[k]), mx = l > r ? l : r;
+                    e0 += (mx > e0 ? att : rel) * (mx - e0);
+                    level[0][k] = e0;
+                }
+                env[0] = env[1] = e0;
+            }
+            else
+            {
+                for (int k = 0; k < n; ++k)
+                {
+                    const float l = std::abs (a[k]), r = std::abs (b[k]), mx = l > r ? l : r;
+                    level[0][k] = follow (l, mx, e0);
+                    level[1][k] = follow (r, mx, e1);
+                }
+                env[0] = e0; env[1] = e1;
+            }
+        }
+
+        const Float4 tiny = four (1.0e-30f), floor = four (kMinusInfDb);
+        const Float4 loDb = four (-755.0f), hiDb = four (764.0f);
+        if (sharedGain)
+        {
+            float* g = level[0];
+            float* o0 = out[0];
+            float* o1 = out[1];
+            int i = 0;
+            for (; i + 4 <= n; i += 4)
+            {
+                const Float4 db = larger (quickGainToDb (larger (load4 (g + i), tiny)), floor);
+                const Float4 gr = blockGainDb4 (db, curve);
+                store4 (g + i, gr);
+                const Float4 lin = quickDbToGain (larger (smaller (gr, hiDb), loDb));
+                store4 (o0 + i, load4 (o0 + i) * lin);
+                store4 (o1 + i, load4 (o1 + i) * lin);
+            }
+            for (; i < n; ++i)
+            {
+                const float gr = blockGainDb (quickGainToDb (g[i]), curve);
+                g[i] = gr;
+                const float lin = quickDbToGain (gr);
+                o0[i] *= lin;
+                o1[i] *= lin;
+            }
+            lastGain[0] = lastGain[1] = g[n - 1];
+            return;
+        }
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            float* g = level[ch];
+            float* o = out[ch];
+            int i = 0;
+            for (; i + 4 <= n; i += 4)
+            {
+                const Float4 db = larger (quickGainToDb (larger (load4 (g + i), tiny)), floor);
+                const Float4 gr = blockGainDb4 (db, curve);
+                store4 (g + i, gr);
+                store4 (o + i, load4 (o + i) * quickDbToGain (larger (smaller (gr, hiDb), loDb)));
+            }
+            for (; i < n; ++i)
+            {
+                const float gr = blockGainDb (quickGainToDb (g[i]), curve);
+                g[i] = gr;
+                o[i] *= quickDbToGain (gr);
+            }
+            lastGain[ch] = g[n - 1];
+        }
+        return;
     }
-    else
+
+    std::fill_n (loudest, n, 0.0f);
+    for (int ch = 0; ch < chans; ++ch)
     {
-        for (int ch = 0; ch < chans; ++ch)
+        if (blend > 0.0f)
         {
             float m = meanSq[(size_t) ch];
             for (int i = 0; i < n; ++i)
             {
-                level[ch][i] = detect (det[ch][i], m);
-                loudest[i] = std::max (loudest[i], level[ch][i]);
+                const float x = det[ch][i], a = std::abs (x);
+                m += rms * (x * x - m);
+                const float v = a + blend * (std::sqrt (m) - a);
+                level[ch][i] = v;
+                loudest[i] = std::max (loudest[i], v);
             }
             meanSq[(size_t) ch] = m;
         }
-        for (int ch = 0; ch < chans; ++ch)
+        else
         {
-            float e = env[(size_t) ch];
-            for (int i = 0; i < n; ++i) level[ch][i] = follow (level[ch][i], loudest[i], e);
-            env[(size_t) ch] = e;
+            for (int i = 0; i < n; ++i)
+            {
+                const float a = std::abs (det[ch][i]);
+                level[ch][i] = a;
+                loudest[i] = std::max (loudest[i], a);
+            }
         }
     }
+    for (int ch = 0; ch < chans; ++ch)
+    {
+        float e = env[(size_t) ch];
+        for (int i = 0; i < n; ++i) level[ch][i] = follow (level[ch][i], loudest[i], e);
+        env[(size_t) ch] = e;
+    }
 
+    const Float4 tiny = four (1.0e-30f), floor = four (kMinusInfDb);
+    const Float4 loDb = four (-755.0f), hiDb = four (764.0f);
     for (int ch = 0; ch < chans; ++ch)
     {
         float* g = level[ch];
         float* o = out[ch];
-        for (int i = 0; i < n; ++i) g[i] = blockGainDb (fastGainToDb (g[i]), curve);
-        for (int i = 0; i < n; ++i) o[i] *= fastDbToGain (g[i]);
+        int i = 0;
+        for (; i + 4 <= n; i += 4)
+        {
+            const Float4 db = larger (quickGainToDb (larger (load4 (g + i), tiny)), floor);
+            const Float4 gr = blockGainDb4 (db, curve);
+            store4 (g + i, gr);
+            store4 (o + i, load4 (o + i) * quickDbToGain (larger (smaller (gr, hiDb), loDb)));
+        }
+        for (; i < n; ++i)
+        {
+            const float gr = blockGainDb (quickGainToDb (g[i]), curve);
+            g[i] = gr;
+            o[i] *= quickDbToGain (gr);
+        }
         lastGain[ch] = g[n - 1];
     }
 }

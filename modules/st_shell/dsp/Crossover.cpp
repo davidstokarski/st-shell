@@ -22,17 +22,6 @@ Crossover::Crossover()
         freqTarget[i].store (kDefaultFreqs[i]);
 }
 
-Crossover::SvfCoef Crossover::makeSvf (double g, double k) noexcept
-{
-    const double a1 = 1.0 / (1.0 + g * (g + k)), a2 = g * a1, a3 = g * a2;
-    SvfCoef c;
-    c.k = pair (k);
-    c.a1 = pair (a1);
-    c.a2 = pair (a2);
-    c.a3 = pair (a3);
-    return c;
-}
-
 void Crossover::constrainFrequencies (float* f, int n, double sampleRate) noexcept
 {
     if (n <= 0)
@@ -71,6 +60,8 @@ void Crossover::reset() noexcept
     for (auto& s : state)
         s = PairState {};
     activeBands = 0;
+    freqsDirty = true;
+    smoothingActive = false;
 }
 
 void Crossover::setNumBands (int n) noexcept          { numBandsTarget.store (std::clamp (n, 1, kMaxBands)); }
@@ -94,11 +85,44 @@ void Crossover::updateCoeffs (int i) noexcept
     const double f = std::exp2 (curLog2[(size_t) i]);
     const double g = std::tan (kPi * f / fs);
     auto& c = coeffs[(size_t) i];
-    c.c2 = makeSvf (g, 2.0);
-    c.c4 = makeSvf (g, kSqrt2);
-    c.ca = makeSvf (g, kKa);
-    c.cb = makeSvf (g, kKb);
-    c.onePoleG = pair (g / (1.0 + g));
+
+    auto svfCoeffs = [g] (double k, double& a1, double& a2, double& a3)
+    {
+        a1 = 1.0 / (1.0 + g * (g + k));
+        a2 = g * a1;
+        a3 = g * a2;
+    };
+
+    double a1, a2, a3;
+    if (activeSlope == Slope::db12)
+    {
+        svfCoeffs (2.0, a1, a2, a3);
+        c.lr2Split.setSvf (a1, a2, a3, 0.0, 0.0, 1.0, -1.0, 2.0, 1.0);
+        const double opG = g / (1.0 + g);
+        c.lr2Ap.set (1.0 - 2.0 * opG, 2.0 * opG, 2.0 - 2.0 * opG, 2.0 * opG - 1.0);
+    }
+    else if (activeSlope == Slope::db24)
+    {
+        svfCoeffs (kSqrt2, a1, a2, a3);
+        c.lr4Split0.setSvf (a1, a2, a3, 0.0, 0.0, 1.0, 1.0, -kSqrt2, -1.0);
+        c.lr4Lp = BlockSectionPlan::fromSvf (a1, a2, a3, 0.0, 0.0, 1.0);
+        c.lr4Hp = BlockSectionPlan::fromSvf (a1, a2, a3, 1.0, -kSqrt2, -1.0);
+        c.lr4Ap = BlockSectionPlan::fromSvf (a1, a2, a3, 1.0, -2.0 * kSqrt2, 0.0);
+    }
+    else
+    {
+        svfCoeffs (kKa, a1, a2, a3);
+        c.lr8Split0.setSvf (a1, a2, a3, 0.0, 0.0, 1.0, 1.0, -kKa, -1.0);
+        c.lr8LpA = BlockSectionPlan::fromSvf (a1, a2, a3, 0.0, 0.0, 1.0);
+        c.lr8HpA = BlockSectionPlan::fromSvf (a1, a2, a3, 1.0, -kKa, -1.0);
+        c.lr8ApA = BlockSectionPlan::fromSvf (a1, a2, a3, 1.0, -2.0 * kKa, 0.0);
+
+        svfCoeffs (kKb, a1, a2, a3);
+        c.lr8LpB = BlockSectionPlan::fromSvf (a1, a2, a3, 0.0, 0.0, 1.0);
+        c.lr8HpB = BlockSectionPlan::fromSvf (a1, a2, a3, 1.0, -kKb, -1.0);
+        c.lr8ApB = BlockSectionPlan::fromSvf (a1, a2, a3, 1.0, -2.0 * kKb, 0.0);
+    }
+
     coeffLog2[(size_t) i] = curLog2[(size_t) i];
 }
 
@@ -108,24 +132,40 @@ void Crossover::applyPendingStructureChanges() noexcept
     const auto sl = (Slope) slopeTarget.load (std::memory_order_relaxed);
     const int nS = nb - 1;
 
-    // Constrained target frequencies for the active crossovers.
     std::array<float, kMaxCrossovers> f {};
+    bool changed = freqsDirty || (nb != activeBands);
     for (int i = 0; i < nS; ++i)
+    {
         f[(size_t) i] = freqTarget[(size_t) i].load (std::memory_order_relaxed);
-    constrainFrequencies (f.data(), nS, fs);
-    for (int i = 0; i < nS; ++i)
-        tgtLog2[(size_t) i] = std::log2 ((double) f[(size_t) i]);
+        if (! juce::exactlyEqual (f[(size_t) i], lastRawFreqs[(size_t) i]))
+            changed = true;
+    }
+
+    if (changed)
+    {
+        for (int i = 0; i < nS; ++i) lastRawFreqs[(size_t) i] = f[(size_t) i];
+        freqsDirty = false;
+        constrainFrequencies (f.data(), nS, fs);
+        smoothingActive = false;
+        for (int i = 0; i < nS; ++i)
+        {
+            tgtLog2[(size_t) i] = std::log2 ((double) f[(size_t) i]);
+            if (activeBands > 0 && ! juce::exactlyEqual (curLog2[(size_t) i], tgtLog2[(size_t) i]))
+                smoothingActive = true;
+        }
+    }
 
     if (activeBands == 0)
     {
         // First block after prepare/reset: snap everything.
+        activeSlope = sl;
         for (int i = 0; i < nS; ++i)
         {
             curLog2[(size_t) i] = tgtLog2[(size_t) i];
             updateCoeffs (i);
         }
         activeBands = nb;
-        activeSlope = sl;
+        smoothingActive = false;
         return;
     }
 
@@ -151,6 +191,8 @@ void Crossover::applyPendingStructureChanges() noexcept
                 }
         }
         activeSlope = sl;
+        for (int i = 0; i < std::min (activeBands - 1, nS); ++i)
+            updateCoeffs (i);
     }
 
     if (nb != activeBands)
@@ -177,6 +219,7 @@ void Crossover::advanceSmoothing (int len) noexcept
     const double tauSamples = (double) smoothingMs.load (std::memory_order_relaxed) * 0.001 * fs;
     const double alpha = tauSamples <= 1.0 ? 1.0 : 1.0 - std::exp (-(double) len / tauSamples);
 
+    bool stillMoving = false;
     for (int i = 0; i < nS; ++i)
     {
         auto& cur = curLog2[(size_t) i];
@@ -186,107 +229,126 @@ void Crossover::advanceSmoothing (int len) noexcept
             cur += alpha * (tgt - cur);
             if (std::abs (tgt - cur) < 1.0e-5)
                 cur = tgt;
+            else
+                stillMoving = true;
         }
         if (! juce::exactlyEqual (cur, coeffLog2[(size_t) i]))
             updateCoeffs (i);
     }
+    smoothingActive = stillMoving;
 }
 
 //==============================================================================
 template <int SlopeIdx>
-void Crossover::processRange (PairState& ps, const float* inA, const float* inB, float* const* outA, float* const* outB, int len) noexcept
+void Crossover::processRange (PairState& ps, const float* inA, const float* inB, float* const* outA, float* const* outB, int len, bool alone) noexcept
 {
+    constexpr int kTile = 64;
     const int nS = activeBands - 1;
-    const Double2 two = pair (2.0), ka = pair (kKa), kb = pair (kKb);
-    Double2 v1, v2;
+    Double2 rest[kTile], lo[kTile];
 
-    auto tick = [&] (SvfState& s, const SvfCoef& c, Double2 v0)
+    auto writeBand = [alone] (const Double2* src, float* dstA, float* dstB, int m) noexcept
     {
-        const Double2 s1 = s.s1, s2 = s.s2;
-        const Double2 v3 = v0 - s2;
-        v1 = c.a1 * s1 + c.a2 * v3;
-        v2 = s2 + c.a2 * s1 + c.a3 * v3;
-        s.s1 = two * v1 - s1;
-        s.s2 = two * v2 - s2;
+        int i = 0;
+        if (alone)
+        {
+            for (; i + 4 <= m; i += 4)
+                store4 (dstA + i, narrow (zipLow (src[i], src[i + 1]), zipLow (src[i + 2], src[i + 3])));
+            for (; i < m; ++i) dstA[i] = (float) first (src[i]);
+        }
+        else
+        {
+            for (; i + 4 <= m; i += 4)
+            {
+                store4 (dstA + i, narrow (zipLow (src[i], src[i + 1]), zipLow (src[i + 2], src[i + 3])));
+                store4 (dstB + i, narrow (zipHigh (src[i], src[i + 1]), zipHigh (src[i + 2], src[i + 3])));
+            }
+            for (; i < m; ++i)
+            {
+                dstA[i] = (float) first (src[i]);
+                dstB[i] = (float) second (src[i]);
+            }
+        }
     };
 
-    for (int n = 0; n < len; ++n)
+    for (int off = 0; off < len; off += kTile)
     {
-        Double2 rest = pair (inA[n], inB[n]);
+        const int m = std::min (kTile, len - off);
+        int i = 0;
+        if (alone)
+        {
+            const Double2 zero = pair (0.0);
+            for (; i + 4 <= m; i += 4)
+            {
+                Double2 l01, l23;
+                widen (load4 (inA + off + i), l01, l23);
+                rest[i]     = zipLow (l01, zero);
+                rest[i + 1] = zipHigh (l01, zero);
+                rest[i + 2] = zipLow (l23, zero);
+                rest[i + 3] = zipHigh (l23, zero);
+            }
+            for (; i < m; ++i) rest[i] = pair ((double) inA[off + i], 0.0);
+        }
+        else
+        {
+            for (; i + 4 <= m; i += 4)
+            {
+                Double2 l01, l23, r01, r23;
+                widen (load4 (inA + off + i), l01, l23);
+                widen (load4 (inB + off + i), r01, r23);
+                rest[i]     = zipLow (l01, r01);
+                rest[i + 1] = zipHigh (l01, r01);
+                rest[i + 2] = zipLow (l23, r23);
+                rest[i + 3] = zipHigh (l23, r23);
+            }
+            for (; i < m; ++i) rest[i] = pair ((double) inA[off + i], (double) inB[off + i]);
+        }
 
         for (int k = 0; k < nS; ++k)
         {
             const auto& c = coeffs[(size_t) k];
             auto& sec = ps.split[(size_t) k].sec;
-            Double2 lo, hi;
 
-            if constexpr (SlopeIdx == 0) // LR2: Q = 0.5 SVF, high inverted
+            if constexpr (SlopeIdx == 0)
             {
-                tick (sec[0], c.c2, rest);
-                lo = v2;
-                hi = -(rest - two * v1 - v2);
+                c.lr2Split.processDouble2 (sec[0].s1, sec[0].s2, rest, lo, rest, m);
             }
-            else if constexpr (SlopeIdx == 1) // LR4: Butterworth-2 squared
+            else if constexpr (SlopeIdx == 1)
             {
-                const Double2 k4 = c.c4.k;
-                tick (sec[0], c.c4, rest);
-                const Double2 lpA = v2, hpA = rest - k4 * v1 - v2;
-                tick (sec[1], c.c4, lpA);
-                lo = v2;
-                tick (sec[4], c.c4, hpA);
-                hi = hpA - k4 * v1 - v2;
+                c.lr4Split0.processDouble2 (sec[0].s1, sec[0].s2, rest, lo, rest, m);
+                c.lr4Lp.processDouble2 (sec[1].s1, sec[1].s2, lo, m);
+                c.lr4Hp.processDouble2 (sec[4].s1, sec[4].s2, rest, m);
             }
-            else // LR8: Butterworth-4 squared = (Ka * Kb)^2
+            else
             {
-                const auto& A = c.ca;
-                const auto& B = c.cb;
-                tick (sec[0], A, rest);
-                Double2 l = v2, h = rest - ka * v1 - v2;
-
-                tick (sec[1], B, l);  l = v2;
-                tick (sec[2], A, l);  l = v2;
-                tick (sec[3], B, l);  lo = v2;
-
-                tick (sec[4], B, h);  h = h - kb * v1 - v2;
-                tick (sec[5], A, h);  h = h - ka * v1 - v2;
-                tick (sec[6], B, h);  hi = h - kb * v1 - v2;
+                c.lr8Split0.processDouble2 (sec[0].s1, sec[0].s2, rest, lo, rest, m);
+                c.lr8LpB.processDouble2 (sec[1].s1, sec[1].s2, lo, m);
+                c.lr8LpA.processDouble2 (sec[2].s1, sec[2].s2, lo, m);
+                c.lr8LpB.processDouble2 (sec[3].s1, sec[3].s2, lo, m);
+                c.lr8HpB.processDouble2 (sec[4].s1, sec[4].s2, rest, m);
+                c.lr8HpA.processDouble2 (sec[5].s1, sec[5].s2, rest, m);
+                c.lr8HpB.processDouble2 (sec[6].s1, sec[6].s2, rest, m);
             }
 
-            // Allpass compensation of this band for every higher crossover.
             auto& apRow = ps.ap[(size_t) k];
             for (int j = k + 1; j < nS; ++j)
             {
                 const auto& cj = coeffs[(size_t) j];
                 auto& a = apRow[(size_t) j].sec;
                 if constexpr (SlopeIdx == 0)
-                {
-                    const Double2 s = a[0].s1;
-                    const Double2 v = (lo - s) * cj.onePoleG;
-                    const Double2 lp = v + s;
-                    a[0].s1 = lp + v;
-                    lo = two * lp - lo;
-                }
+                    cj.lr2Ap.processDouble2 (a[0].s1, lo, m);
                 else if constexpr (SlopeIdx == 1)
-                {
-                    tick (a[0], cj.c4, lo);
-                    lo = lo - pair (2.0 * kSqrt2) * v1;
-                }
+                    cj.lr4Ap.processDouble2 (a[0].s1, a[0].s2, lo, m);
                 else
                 {
-                    tick (a[0], cj.ca, lo);
-                    lo = lo - pair (2.0 * kKa) * v1;
-                    tick (a[1], cj.cb, lo);
-                    lo = lo - pair (2.0 * kKb) * v1;
+                    cj.lr8ApA.processDouble2 (a[0].s1, a[0].s2, lo, m);
+                    cj.lr8ApB.processDouble2 (a[1].s1, a[1].s2, lo, m);
                 }
             }
 
-            outA[k][n] = (float) first (lo);
-            outB[k][n] = (float) second (lo);
-            rest = hi;
+            writeBand (lo, outA[k] + off, alone ? nullptr : outB[k] + off, m);
         }
 
-        outA[nS][n] = (float) first (rest);
-        outB[nS][n] = (float) second (rest);
+        writeBand (rest, outA[nS] + off, alone ? nullptr : outB[nS] + off, m);
     }
 }
 
@@ -295,7 +357,7 @@ void Crossover::process (const juce::AudioBuffer<float>& input, juce::AudioBuffe
     if (state.empty() || bandOutputs == nullptr || numSamples <= 0)
         return;
 
-    juce::ScopedNoDenormals noDenormals;
+    FastNoDenormals noDenormals;
     applyPendingStructureChanges();
 
     const int nb = activeBands;
@@ -304,17 +366,13 @@ void Crossover::process (const juce::AudioBuffer<float>& input, juce::AudioBuffe
     if (nb == 1)
     {
         for (int ch = 0; ch < chans; ++ch)
-            bandOutputs[0].copyFrom (ch, 0, input, ch, 0, numSamples);
+            if (bandOutputs[0].getWritePointer (ch) != input.getReadPointer (ch))
+                bandOutputs[0].copyFrom (ch, 0, input, ch, 0, numSamples);
         return;
     }
 
-    static constexpr float silence[kCoeffUpdateInterval] {};
-    float unused[kCoeffUpdateInterval];
-    for (int start = 0; start < numSamples; start += kCoeffUpdateInterval)
+    auto runChunk = [&] (int start, int len)
     {
-        const int len = std::min (kCoeffUpdateInterval, numSamples - start);
-        advanceSmoothing (len);
-
         for (int ch = 0; ch < chans; ch += 2)
         {
             const bool alone = ch + 1 >= chans;
@@ -322,18 +380,32 @@ void Crossover::process (const juce::AudioBuffer<float>& input, juce::AudioBuffe
             for (int b = 0; b < nb; ++b)
             {
                 outA[(size_t) b] = bandOutputs[b].getWritePointer (ch, start);
-                outB[(size_t) b] = alone ? unused : bandOutputs[b].getWritePointer (ch + 1, start);
+                outB[(size_t) b] = alone ? nullptr : bandOutputs[b].getWritePointer (ch + 1, start);
             }
             const float* inA = input.getReadPointer (ch, start);
-            const float* inB = alone ? silence : input.getReadPointer (ch + 1, start);
+            const float* inB = alone ? nullptr : input.getReadPointer (ch + 1, start);
             auto& ps = state[(size_t) ch / 2];
 
             switch (activeSlope)
             {
-                case Slope::db12: processRange<0> (ps, inA, inB, outA.data(), outB.data(), len); break;
-                case Slope::db24: processRange<1> (ps, inA, inB, outA.data(), outB.data(), len); break;
-                case Slope::db48: processRange<2> (ps, inA, inB, outA.data(), outB.data(), len); break;
+                case Slope::db12: processRange<0> (ps, inA, inB, outA.data(), outB.data(), len, alone); break;
+                case Slope::db24: processRange<1> (ps, inA, inB, outA.data(), outB.data(), len, alone); break;
+                case Slope::db48: processRange<2> (ps, inA, inB, outA.data(), outB.data(), len, alone); break;
             }
+        }
+    };
+
+    if (! smoothingActive)
+    {
+        runChunk (0, numSamples);
+    }
+    else
+    {
+        for (int start = 0; start < numSamples; start += kCoeffUpdateInterval)
+        {
+            const int len = std::min (kCoeffUpdateInterval, numSamples - start);
+            advanceSmoothing (len);
+            runChunk (start, len);
         }
     }
 

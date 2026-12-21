@@ -5,6 +5,14 @@ namespace st
 void MeterSource::prepare (double sampleRate, float rmsWindowMs)
 {
     rmsCoeff = (float) std::exp (-1.0 / (juce::jmax (1.0, sampleRate) * rmsWindowMs * 0.001));
+    const double a = (double) rmsCoeff, b = 1.0 - a;
+    double p = 1.0;
+    for (int i = 15; i >= 0; --i)
+    {
+        rmsWeights[i] = (float) (b * p);
+        p *= a;
+    }
+    rmsA16 = (float) p;
     reset();
 }
 
@@ -20,12 +28,53 @@ void MeterSource::push (const float* const* channels, int numChannels, int numSa
     const int nc = juce::jmin (numChannels, maxChannels);
     channelsSeen.store (nc, std::memory_order_relaxed);
 
-    // The mean square is a one-pole average; eight steps of it are taken at once: the old value times a^8 plus the eight
-    // new squares, each with its own weight.
-    const float a = rmsCoeff, b = 1.0f - a;
-    alignas (16) float weights[8];
-    for (int i = 7; i >= 0; --i) weights[i] = i == 7 ? b : weights[i + 1] * a;
-    const float a8 = weights[0] / b * a;
+    const float a = rmsCoeff, b = 1.0f - a, a16 = rmsA16;
+    using namespace dsp;
+    const Float4 w0 = load4 (rmsWeights), w1 = load4 (rmsWeights + 4),
+                 w2 = load4 (rmsWeights + 8), w3 = load4 (rmsWeights + 12);
+
+    if (nc == 2 && numSamples >= 16)
+    {
+        const float* xL = channels[0];
+        const float* xR = channels[1];
+        float ms0 = meanSquare[0], ms1 = meanSquare[1];
+        Float4 pL0 = four (0.0f), pL1 = pL0, pR0 = pL0, pR1 = pL0;
+        int i = 0;
+        for (; i + 16 <= numSamples; i += 16)
+        {
+            const Float4 l0 = load4 (xL + i), l1 = load4 (xL + i + 4), l2 = load4 (xL + i + 8), l3 = load4 (xL + i + 12);
+            const Float4 r0 = load4 (xR + i), r1 = load4 (xR + i + 4), r2 = load4 (xR + i + 8), r3 = load4 (xR + i + 12);
+            pL0 = larger (pL0, larger (magnitude (l0), magnitude (l1)));
+            pL1 = larger (pL1, larger (magnitude (l2), magnitude (l3)));
+            pR0 = larger (pR0, larger (magnitude (r0), magnitude (r1)));
+            pR1 = larger (pR1, larger (magnitude (r2), magnitude (r3)));
+            const Float4 sL = (l0 * l0 * w0 + l1 * l1 * w1) + (l2 * l2 * w2 + l3 * l3 * w3);
+            const Float4 sR = (r0 * r0 * w0 + r1 * r1 * w1) + (r2 * r2 * w2 + r3 * r3 * w3);
+            ms0 = a16 * ms0 + dsp::sum (sL);
+            ms1 = a16 * ms1 + dsp::sum (sR);
+        }
+        float pk0 = largest (larger (pL0, pL1)), pk1 = largest (larger (pR0, pR1));
+        for (; i < numSamples; ++i)
+        {
+            const float vl = xL[i], vr = xR[i];
+            pk0 = juce::jmax (pk0, std::abs (vl));
+            pk1 = juce::jmax (pk1, std::abs (vr));
+            ms0 = a * ms0 + b * vl * vl;
+            ms1 = a * ms1 + b * vr * vr;
+        }
+        const float ms[2] = { (std::isfinite (ms0) && ms0 >= 1.0e-20f) ? ms0 : 0.0f,
+                              (std::isfinite (ms1) && ms1 >= 1.0e-20f) ? ms1 : 0.0f };
+        const float pk[2] = { pk0, pk1 };
+        for (size_t c = 0; c < 2; ++c)
+        {
+            meanSquare[c] = ms[c];
+            auto& peakAtomic = peaks[c];
+            float prev = peakAtomic.load (std::memory_order_relaxed);
+            while (pk[c] > prev && ! peakAtomic.compare_exchange_weak (prev, pk[c], std::memory_order_relaxed)) {}
+            rmsValues[c].store (std::sqrt (ms[c]), std::memory_order_relaxed);
+        }
+        return;
+    }
 
     for (int c = 0; c < nc; ++c)
     {
@@ -34,17 +83,15 @@ void MeterSource::push (const float* const* channels, int numChannels, int numSa
         float ms = meanSquare[(size_t) c];
         int i = 0;
 
-        using namespace dsp;
-        if (numSamples >= 8)
+        if (numSamples >= 16)
         {
-            const Float4 w0 = load4 (weights), w1 = load4 (weights + 4);
             Float4 p0 = four (0.0f), p1 = p0;
-            for (; i + 8 <= numSamples; i += 8)
+            for (; i + 16 <= numSamples; i += 16)
             {
-                const Float4 x0 = load4 (x + i), x1 = load4 (x + i + 4);
-                p0 = larger (p0, magnitude (x0));
-                p1 = larger (p1, magnitude (x1));
-                ms = a8 * ms + dsp::sum (x0 * x0 * w0 + x1 * x1 * w1);
+                const Float4 x0 = load4 (x + i), x1 = load4 (x + i + 4), x2 = load4 (x + i + 8), x3 = load4 (x + i + 12);
+                p0 = larger (p0, larger (magnitude (x0), magnitude (x1)));
+                p1 = larger (p1, larger (magnitude (x2), magnitude (x3)));
+                ms = a16 * ms + dsp::sum ((x0 * x0 * w0 + x1 * x1 * w1) + (x2 * x2 * w2 + x3 * x3 * w3));
             }
             pk = largest (larger (p0, p1));
         }
@@ -111,7 +158,23 @@ void AnalyzerSource::push (const float* const* channels, int numChannels, int nu
         {
             const float* l = channels[0] + done;
             const float* r = channels[1] + done;
-            for (int i = 0; i < n; ++i) mono[i] = (l[i] + r[i]) * g;
+            using namespace dsp;
+            const Float4 half = four (0.5f);
+            int i = 0;
+            for (; i + 16 <= n; i += 16)
+            {
+                store4 (mono + i,      (load4 (l + i)      + load4 (r + i))      * half);
+                store4 (mono + i + 4,  (load4 (l + i + 4)  + load4 (r + i + 4))  * half);
+                store4 (mono + i + 8,  (load4 (l + i + 8)  + load4 (r + i + 8))  * half);
+                store4 (mono + i + 12, (load4 (l + i + 12) + load4 (r + i + 12)) * half);
+            }
+            for (; i + 4 <= n; i += 4)
+                store4 (mono + i, (load4 (l + i) + load4 (r + i)) * half);
+            for (; i < n; ++i) mono[i] = (l[i] + r[i]) * 0.5f;
+        }
+        else if (numChannels == 1)
+        {
+            std::memcpy (mono, channels[0] + done, (size_t) n * sizeof (float));
         }
         else
             for (int i = 0; i < n; ++i)
