@@ -746,6 +746,11 @@ void FrequencyScale::endZone (Zone z)
     }
 }
 
+void FrequencyScale::readDirection()
+{
+    flip = getDirection != nullptr && getDirection() == Direction::reversed ? -1.0f : 1.0f;
+}
+
 void FrequencyScale::endWheel()
 {
     const auto z = wheelZone;
@@ -774,6 +779,7 @@ void FrequencyScale::mouseDown (const juce::MouseEvent& e)
     }
     drag = z;
     lastPos = e.position;
+    if (z == Zone::ruler) readDirection();
     beginZone (z);
     if (z != Zone::ruler) edited (Edit::q);
 }
@@ -786,8 +792,8 @@ void FrequencyScale::mouseDrag (const juce::MouseEvent& e)
     fineHeld = e.mods.isShiftDown();
     if (drag == Zone::ruler)
     {
-        // like a tape under a fixed marker: pulling it right brings lower frequencies in
-        if (! juce::exactlyEqual (dx, 0.0f)) nudge (-dx / juce::jmax (1.0f, slopeAt (u)) * (fineHeld ? 0.35f : 1.0f), dx);
+        // like a tape under a fixed marker: pulling it right brings lower frequencies in (reversed: higher)
+        if (! juce::exactlyEqual (dx, 0.0f)) nudge (-flip * dx / juce::jmax (1.0f, slopeAt (u)) * (fineHeld ? 0.35f : 1.0f), dx);
         return;
     }
     // the grip stays under the pointer; very narrow bands move a little slower so they stay controllable
@@ -823,11 +829,12 @@ void FrequencyScale::mouseWheelMove (const juce::MouseEvent& e, const juce::Mous
 
     // one scroll = one gesture (and one undo step), closed shortly after the last event
     const bool q2 = z != Zone::ruler;
-    if (wheelZone == Zone::none || (wheelZone != Zone::ruler) != q2) { endWheel(); wheelZone = z; beginZone (z); }
+    if (wheelZone == Zone::none || (wheelZone != Zone::ruler) != q2) { endWheel(); wheelZone = z; beginZone (z); readDirection(); }
     wheelUntil = now + 0.4;
+    const float up = flip * px;   // towards higher frequencies
     if (q2) setQ (qValue * std::exp (px * 0.012f));
-    else if (notes && ! fineHeld && std::abs (px) > 4.0f && ! w.isSmooth) nudge ((px > 0.0f ? 1.0f : -1.0f) / 12.0f, px);   // a notch = a semitone
-    else nudge (px / juce::jmax (1.0f, slopeAt (u)), px);
+    else if (notes && ! fineHeld && std::abs (px) > 4.0f && ! w.isSmooth) nudge ((up > 0.0f ? 1.0f : -1.0f) / 12.0f, px);   // a notch = a semitone
+    else nudge (up / juce::jmax (1.0f, slopeAt (u)), px);
 }
 
 void FrequencyScale::showEntry (Zone z)

@@ -17,7 +17,8 @@ namespace st
     With Preference::automatic the view follows the user; the other preferences hold one view.
 
     Gestures: drag the ruler like a tape, wheel = frequency, drag / wheel a grip = Q, Shift = fine (and lands between
-    notes), double-click types a value, Cmd- / Alt-click a grip resets Q, right-click = host menu.
+    notes), double-click types a value, Cmd- / Alt-click a grip resets Q, right-click = host menu. Which way the
+    ruler's drag and the wheel go is the user's choice (Direction).
 
     The owner calls advance (dt) every frame (st::FrameClock) and reports edits made elsewhere (moved, edited). */
 class FrequencyScale : public ParameterControl
@@ -26,6 +27,10 @@ public:
     enum class View { range, fine, spectrum };
     enum class Preference { automatic, range, fine, spectrum };
     enum class Edit { none, q, gain, dynamics };
+    /** Which way dragging the ruler and the wheel move the frequency (the Q grips always follow the pointer).
+        standard: the ruler is pulled like a tape (drag left = higher) and the wheel turns it up (wheel up = higher);
+        reversed: both the other way round (drag right = higher, wheel down = higher). */
+    enum class Direction { standard, reversed };
 
     FrequencyScale (juce::RangedAudioParameter& frequency, juce::RangedAudioParameter& q, juce::UndoManager* = nullptr);
     ~FrequencyScale() override;
@@ -46,6 +51,9 @@ public:
     void setQEnabled (bool);
     /** The spectrum to show (may return null: then the spectrum view is skipped). Points must be log-spaced. */
     std::function<const SpectrumAnalyzer*()> getSpectrum;
+    /** The direction to use (unset = standard). Asked at the start of every drag or scroll on the ruler, so a setting
+        shared by several instances (a user setting) applies to all of them as soon as one changes it. */
+    std::function<Direction()> getDirection;
 
     /** The band's frequency was moved elsewhere (its dot in a display) by about `pixels` on screen. Call it with 0
         every frame while a drag is held still: the view then stays until it is released. */
@@ -109,6 +117,8 @@ private:
     // editing
     Zone drag = Zone::none, hover = Zone::none;
     juce::Point<float> lastPos;
+    float flip = 1.0f;   // -1 = Direction::reversed, read when a drag or scroll starts
+    void readDirection();
     double wheelUntil = 0.0;
     Zone wheelZone = Zone::none;
     Zone zoneAt (juce::Point<float>) const;
