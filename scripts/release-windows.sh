@@ -12,7 +12,7 @@
 set -euo pipefail
 
 OWNER="${ST_GITHUB_OWNER:-davidstokarski}"
-PUBLIC="st-sat st-eq st-comp st-dc st-master st-sample st-split"
+PUBLIC="st-eq st-sat st-dc st-comp st-split st-sample st-master st-mb st-vox st-dn st-ag"
 DRY=0; REF=""; BUNDLE=0
 while [[ "${1:-}" == --* ]]; do
     case "$1" in

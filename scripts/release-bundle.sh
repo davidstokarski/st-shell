@@ -22,6 +22,10 @@ PLUGINS=(
     "st-split   ST-Split   ST Split"
     "st-sample  ST-Sample  ST Sample"
     "st-master  ST-Master  ST Master"
+    "st-mb      ST-MB      ST MB"
+    "st-vox     ST-Vox     ST Vox"
+    "st-dn      ST-DN      ST DN"
+    "st-ag      ST-AG      ST AG"
 )
 DATE="$(date +%Y.%m.%d)"
 UPLOAD=1

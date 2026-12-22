@@ -20,7 +20,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           newest() { gh run list -R "$OWNER/$1" -w Windows -b "$2" -s success -L 1 --json databaseId --jq '.[0].databaseId // empty'; }
-          for p in st-sat st-eq st-comp st-dc st-master st-sample st-split; do
+          for p in st-eq st-sat st-dc st-comp st-split st-sample st-master st-mb st-vox st-dn st-ag; do
             id="$(newest $p "$BRANCH")"; [ -n "$id" ] || id="$(newest $p main)"
             [ -n "$id" ] || { echo "::error::$p has no passing Windows build"; exit 1; }
             echo "$p: run $id"

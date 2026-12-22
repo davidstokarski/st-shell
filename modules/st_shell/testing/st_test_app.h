@@ -12,6 +12,10 @@
   #define NOMINMAX 1
  #endif
  #include <windows.h>
+ // words from 16-bit times that are good names in a test
+ #undef near
+ #undef far
+ #undef small
 #endif
 
 namespace st
@@ -26,6 +30,9 @@ inline int runTestApp (int argc, char** argv)
     return juce::JUCEApplicationBase::main (argc, (const char**) argv);
    #endif
 }
+
+/** How much longer than on a computer with a screen a frame may take: GitHub's machines have no graphics card. */
+inline double paintTimeSlack() { return juce::SystemStats::getEnvironmentVariable ("CI", {}).isNotEmpty() ? 6.0 : 1.0; }
 
 /** Lets timers and async updates run for a while in a test without a message loop of its own (works with
     JUCE_MODAL_LOOPS_PERMITTED=0, unlike MessageManager::runDispatchLoopUntil). Message thread only. */

@@ -17,11 +17,16 @@ The README links to the stable asset name so the link never changes:
 `st-sat/scripts/release.sh` is the template — copy it and change `PRODUCT`, `SLUG`, `TARGET`. It:
 
 1. configures `build-release` with `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DST_BUILD_STANDALONE=OFF -DST_COPY_AFTER_BUILD=OFF`
-2. builds the `<Target>_VST3` and `<Target>_AU` targets and checks both slices with `lipo -info`
+   and the minimum macOS (11.0)
+2. builds the `<Target>_VST3` and `<Target>_AU` targets, and stops unless every binary has both slices and really
+   runs from macOS 11 on (`vtool -show-build`, "minos")
 3. stages the bundles, ad-hoc signs them (`codesign --force --deep --sign -`), writes `INSTALL.txt`
 4. zips with `ditto -c -k --norsrc --noextattr --noqtn --keepParent` (no `__MACOSX` clutter) as both
    `<Slug>-<version>-macOS.zip` and `<Slug>-macOS.zip`
 5. creates the GitHub release `v<version>` or replaces its assets (`gh release upload --clobber`)
+
+`CMAKE_OSX_DEPLOYMENT_TARGET` and `CMAKE_OSX_ARCHITECTURES` must be set *before* `project()` in the plug-in's `CMakeLists.txt`.
+After it they do nothing, and the plug-in then only loads on the macOS version of the Mac that built it, or newer.
 
 Bump `project(<Name> VERSION x.y.z)` in the plugin's `CMakeLists.txt` before releasing a new version.
 

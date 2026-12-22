@@ -4,7 +4,8 @@ Thanks for your interest! These notes apply to **ST Shell** and every plugin bui
 ([ST Sat](https://github.com/davidstokarski/st-sat), [ST EQ](https://github.com/davidstokarski/st-eq),
 [ST DC](https://github.com/davidstokarski/st-dc), [ST Comp](https://github.com/davidstokarski/st-comp),
 [ST Split](https://github.com/davidstokarski/st-split), [ST Sample](https://github.com/davidstokarski/st-sample),
-[ST Master](https://github.com/davidstokarski/st-master)).
+[ST Master](https://github.com/davidstokarski/st-master), [ST MB](https://github.com/davidstokarski/st-mb), [ST Vox](https://github.com/davidstokarski/st-vox),
+[ST DN](https://github.com/davidstokarski/st-dn), [ST AG](https://github.com/davidstokarski/st-ag)).
 
 ## How changes land
 
