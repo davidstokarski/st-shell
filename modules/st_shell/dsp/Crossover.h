@@ -5,6 +5,8 @@
 #include <complex>
 #include <vector>
 
+#include "../core/Simd.h"
+#include "BlockFilter.h"
 #include "Utils.h"
 
 namespace st::dsp
@@ -26,7 +28,7 @@ namespace st::dsp
     least kMinNeighbourRatio apart (applied to the active crossovers only).
 
     Threading:
-      - prepare(): message thread (allocates per-channel state), not concurrently with process().
+      - prepare(): message thread (allocates the channels' state), not concurrently with process().
       - setNumBands / setSlope / setCrossoverFrequency / setters: any thread (atomics);
         they take effect at the start of the next process() call.
       - process() / reset(): audio thread only. process() installs ScopedNoDenormals.
@@ -79,33 +81,32 @@ public:
     static void constrainFrequencies (float* freqs, int n, double sampleRate) noexcept;
 
 private:
-    struct SvfState { double s1 = 0.0, s2 = 0.0; };
-    struct SvfCoef  { double k = 1.0, a1 = 1.0, a2 = 0.0, a3 = 0.0; };
+    // Two channels run through every section side by side (Double2); a channel without a partner gets a silent one.
+    struct SvfState { Double2 s1 = pair (0.0), s2 = pair (0.0); };
+    struct SvfCoef  { Double2 k = pair (1.0), a1 = pair (1.0), a2 = pair (0.0), a3 = pair (0.0); };
 
     struct SplitCoeffs
     {
-        SvfCoef c2;          // LR2 split (k = 2)
-        SvfCoef c4;          // LR4 split & allpass (k = sqrt 2)
-        SvfCoef ca, cb;      // LR8 (Butterworth-4 Q's)
-        double onePoleG = 0; // LR2 allpass
+        BlockSectionDualPlan lr2Split, lr4Split0, lr8Split0;
+        BlockPolePlan lr2Ap;
+        BlockSectionPlan lr4Lp, lr4Hp, lr4Ap;
+        BlockSectionPlan lr8LpA, lr8LpB, lr8HpA, lr8HpB, lr8ApA, lr8ApB;
     };
 
     // Section indices within a split: 0 = shared first stage, 1..3 low chain, 4..6 high chain.
     struct SplitState { std::array<SvfState, 7> sec {}; };
     struct ApState    { std::array<SvfState, 2> sec {}; };
 
-    struct ChannelState
+    struct PairState
     {
         std::array<SplitState, kMaxCrossovers> split {};
         std::array<std::array<ApState, kMaxCrossovers>, kMaxCrossovers> ap {}; // [band][split]
     };
 
-    template <int SlopeIdx> void processRange (int channel, const float* in, float* const* out, int start, int len) noexcept;
+    template <int SlopeIdx> void processRange (PairState&, const float* inA, const float* inB, float* const* outA, float* const* outB, int len, bool alone) noexcept;
     void applyPendingStructureChanges() noexcept;
     void advanceSmoothing (int len) noexcept;
     void updateCoeffs (int split) noexcept;
-
-    static SvfCoef makeSvf (double g, double k) noexcept;
 
     // Settings (written from any thread)
     std::array<std::atomic<float>, kMaxCrossovers> freqTarget;
@@ -119,9 +120,11 @@ private:
     int numCh = 2;
     int activeBands = 0;  // 0 = "not yet initialised"
     Slope activeSlope = Slope::db24;
+    bool freqsDirty = true, smoothingActive = false;
+    std::array<float, kMaxCrossovers> lastRawFreqs {};
     std::array<double, kMaxCrossovers> curLog2 {}, tgtLog2 {}, coeffLog2 {};
     std::array<SplitCoeffs, kMaxCrossovers> coeffs {};
-    std::vector<ChannelState> state;
+    std::vector<PairState> state;   // one per two channels
 };
 
 } // namespace st::dsp

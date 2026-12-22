@@ -200,14 +200,30 @@ std::complex<double> Digital::response (double hz, double sampleRate) const noex
 
 namespace
 {
-    double safeDb (double mag) noexcept { return 20.0 * std::log10 (std::max (1.0e-15, mag)); }
+    inline double safeDb (double mag) noexcept { return 20.0 * std::log10 (std::max (1.0e-15, mag)); }
+
+    /** |H(jw)|^2 for an AnalogSection without slow complex division (__divdc3). */
+    inline double analogNorm (const AnalogSection& s, double w) noexcept
+    {
+        if (s.firstOrder)
+        {
+            const double ni = s.n1 * w;
+            return (s.n0 * s.n0 + ni * ni) / (s.d0 * s.d0 + w * w);
+        }
+        const double w2 = w * w;
+        const double nr = s.n0 - s.n2 * w2, ni = s.n1 * w;
+        const double dr = s.d0 - w2,        di = s.d1 * w;
+        return (nr * nr + ni * ni) / (dr * dr + di * di);
+    }
 
     /** The fixed frequency grids the fits use (rad/sample), worked out once. */
     struct Grids
     {
         static constexpr int nFit = 25, nGain = 24, nStray = 15;
-        double fitW[nFit], fitP[nFit];                         // numerator fit: 0.004 pi .. pi, log spaced; sin^2 (w/2)
-        double gainW[nGain]; std::complex<double> gainZ[nGain];   // resonant-zero gain fit: DC, pi, 0.004 pi .. pi; e^-jw
+        // numerator fit: 0.004 pi .. pi, log spaced; phi1 = sin^2 (w/2), phi0 = 1 - phi1, phi2 = 4 phi0 phi1
+        double fitW[nFit], fitP0[nFit], fitP1[nFit], fitP2[nFit];
+        // resonant-zero gain fit: DC, pi, 0.004 pi .. pi; e^-jw and e^-2jw as real and imaginary parts
+        double gainW[nGain], gainC1[nGain], gainS1[nGain], gainC2[nGain], gainS2[nGain], gainWeight[nGain];
         double strayW[nStray]; std::complex<double> strayZ[nStray];   // strayDb: 0.0005 pi .. pi
 
         Grids() noexcept
@@ -215,12 +231,19 @@ namespace
             for (int i = 0; i < nFit; ++i)
             {
                 fitW[i] = kPi * std::pow (0.004, 1.0 - (double) i / (double) (nFit - 1));
-                fitP[i] = std::pow (std::sin (0.5 * fitW[i]), 2.0);
+                const double sh = std::sin (0.5 * fitW[i]);
+                fitP1[i] = sh * sh;
+                fitP0[i] = 1.0 - fitP1[i];
+                fitP2[i] = 4.0 * fitP0[i] * fitP1[i];
             }
             for (int i = 0; i < nGain; ++i)
             {
                 gainW[i] = i == 0 ? 0.0 : (i == 1 ? kPi : kPi * std::pow (0.004, 1.0 - (double) (i - 2) / (double) (nGain - 3)));
-                gainZ[i] = std::polar (1.0, -gainW[i]);
+                gainC1[i] = std::cos (gainW[i]);
+                gainS1[i] = -std::sin (gainW[i]);
+                gainC2[i] = gainC1[i] * gainC1[i] - gainS1[i] * gainS1[i];
+                gainS2[i] = 2.0 * gainC1[i] * gainS1[i];
+                gainWeight[i] = i == 0 ? 20.0 : (i == 1 ? 3.0 : 1.0);
             }
             for (int k = 1; k <= nStray; ++k)
             {
@@ -393,16 +416,17 @@ namespace
             return c;
         }
 
-        const double A0 = std::pow (1.0 + c.a1 + c.a2, 2.0);
-        const double A1 = std::pow (1.0 - c.a1 + c.a2, 2.0);
+        const double A0 = (1.0 + c.a1 + c.a2) * (1.0 + c.a1 + c.a2);
+        const double A1 = (1.0 - c.a1 + c.a2) * (1.0 - c.a1 + c.a2);
         const double A2 = -4.0 * c.a2;
-        const double h0 = std::norm (s.response (0.0));
-        const double hn = std::norm (s.response (kPi * fs));
+        const double h0 = analogNorm (s, 0.0);
+        const double hn = analogNorm (s, kPi * fs);
 
         const double wmAnalog = wz > 0.0 ? std::sqrt (wp * wz) : wp;
         const double wm = std::clamp (wmAnalog * T, kBilinearLimit, 0.9 * kPi);
-        const double hm = std::norm (s.response (wm * fs));
-        const double phi1 = std::pow (std::sin (0.5 * wm), 2.0);
+        const double hm = analogNorm (s, wm * fs);
+        const double shM = std::sin (0.5 * wm);
+        const double phi1 = shM * shM;
         const double phi0 = 1.0 - phi1;
         const double phi2 = 4.0 * phi0 * phi1;
         const double Am = A0 * phi0 + A1 * phi1 + A2 * phi2;
@@ -436,16 +460,14 @@ namespace
                 double sumW = 0.0, sumL = 0.0;
                 for (int i = 0; i < Grids::nGain; ++i)
                 {
-                    const double w = grids.gainW[i];
-                    const std::complex<double> z1 = grids.gainZ[i];
-                    const double bu = std::norm (1.0 + u1 * z1 + u2 * z1 * z1);
-                    const double au = std::norm (1.0 + c.a1 * z1 + c.a2 * z1 * z1);
-                    const double h = std::norm (s.response (w * fs));
+                    const double br = 1.0 + u1 * grids.gainC1[i] + u2 * grids.gainC2[i], bi = u1 * grids.gainS1[i] + u2 * grids.gainS2[i];
+                    const double ar = 1.0 + c.a1 * grids.gainC1[i] + c.a2 * grids.gainC2[i], ai = c.a1 * grids.gainS1[i] + c.a2 * grids.gainS2[i];
+                    const double bu = br * br + bi * bi, au = ar * ar + ai * ai;
+                    const double h = analogNorm (s, grids.gainW[i] * fs);
                     if (bu < 1.0e-30 || h < 1.0e-30) continue;
                     if (skipDips && bu < 0.01 * zerosDc) continue;
-                    const double weight = i == 0 ? 20.0 : (i == 1 ? 3.0 : 1.0);
-                    sumL += weight * 0.5 * std::log (h * au / bu);
-                    sumW += weight;
+                    sumL += grids.gainWeight[i] * 0.5 * std::log (h * au / bu);
+                    sumW += grids.gainWeight[i];
                 }
                 const double k = sumW > 0.0 ? std::exp (sumL / sumW) : 1.0;
                 c.b0 = k; c.b1 = k * u1; c.b2 = k * u2;
@@ -454,55 +476,48 @@ namespace
         }
 
         // General: fit |B|^2 = B0*phi0 + B1*phi1 + B2*phi2 (linear in B) to |H|^2 |A|^2 by weighted least squares
-        // on relative error, with DC, Nyquist and wm weighted heavily (after Vicanek's matched design, which
-        // matches exactly at those three points; the extra points keep wide skirts near Nyquist right).
-        double M[3][3] = {}, v[3] = {};
-        double tMax = 0.0;
-        constexpr int nGrid = 3 + Grids::nFit;
-        double grid[nGrid], gridP[nGrid], target[nGrid], weightMul[nGrid];
-        grid[0] = 0.0;        gridP[0] = 0.0;      weightMul[0] = 12.0;
-        grid[1] = kPi;        gridP[1] = 1.0;      weightMul[1] = 12.0;
-        grid[2] = wm;         gridP[2] = phi1;     weightMul[2] = 12.0;
-        for (int i = 3; i < nGrid; ++i)
+        // on relative error, with DC, Nyquist and wm weighted heavily (a matched design matches exactly at those three
+        // points; the extra points keep wide skirts near Nyquist right).
+        double m00 = 0.0, m01 = 0.0, m02 = 0.0, m11 = 0.0, m12 = 0.0, m22 = 0.0;
+        double v0 = 0.0, v1 = 0.0, v2 = 0.0;
+        double target[Grids::nFit];
+        const double targetDc = h0 * A0, targetNyquist = hn * A1, targetMid = hm * Am;
+        double tMax = std::max ({ targetDc, targetNyquist, targetMid });
+        for (int i = 0; i < Grids::nFit; ++i)
         {
-            grid[i] = grids.fitW[i - 3];
-            gridP[i] = grids.fitP[i - 3];
-            weightMul[i] = 1.0;
-        }
-        for (int i = 0; i < nGrid; ++i)
-        {
-            const double p1 = gridP[i], p0 = 1.0 - p1, p2 = 4.0 * p0 * p1;
-            target[i] = std::norm (s.response (grid[i] * fs)) * (A0 * p0 + A1 * p1 + A2 * p2);
+            target[i] = analogNorm (s, grids.fitW[i] * fs) * (A0 * grids.fitP0[i] + A1 * grids.fitP1[i] + A2 * grids.fitP2[i]);
             tMax = std::max (tMax, target[i]);
         }
-        for (int i = 0; i < nGrid; ++i)
+        const double eps = 1.0e-7 * tMax + 1.0e-300;
+        auto accum = [&] (double r0, double r1, double r2, double tgt, double wMul) noexcept
         {
-            const double p1 = gridP[i], p0 = 1.0 - p1, p2 = 4.0 * p0 * p1;
-            const double r[3] = { p0, p1, p2 };
-            const double w = weightMul[i] / (target[i] + 1.0e-7 * tMax + 1.0e-300);
-            const double w2 = w * w;
-            for (int a = 0; a < 3; ++a)
-            {
-                v[a] += w2 * r[a] * target[i];
-                for (int b = 0; b < 3; ++b) M[a][b] += w2 * r[a] * r[b];
-            }
-        }
+            const double w = wMul / (tgt + eps), w2 = w * w, w2t = w2 * tgt;
+            v0 += w2t * r0; v1 += w2t * r1; v2 += w2t * r2;
+            const double wr0 = w2 * r0, wr1 = w2 * r1;
+            m00 += wr0 * r0; m01 += wr0 * r1; m02 += wr0 * r2;
+            m11 += wr1 * r1; m12 += wr1 * r2; m22 += w2 * r2 * r2;
+        };
+        accum (1.0, 0.0, 0.0, targetDc, 12.0);
+        accum (0.0, 1.0, 0.0, targetNyquist, 12.0);
+        accum (phi0, phi1, phi2, targetMid, 12.0);
+        for (int i = 0; i < Grids::nFit; ++i)
+            accum (grids.fitP0[i], grids.fitP1[i], grids.fitP2[i], target[i], 1.0);
 
-        const double det = M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1])
-                         - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0])
-                         + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+        // Symmetric 3x3 cofactor solve (M is symmetric positive semi-definite).
+        const double c00 = m11 * m22 - m12 * m12;
+        const double c01 = m02 * m12 - m01 * m22;
+        const double c02 = m01 * m12 - m02 * m11;
+        const double c11 = m00 * m22 - m02 * m02;
+        const double c12 = m01 * m02 - m00 * m12;
+        const double c22 = m00 * m11 - m01 * m01;
+        const double det = m00 * c00 + m01 * c01 + m02 * c02;
         double B0, B1, B2;
         if (std::abs (det) > 1.0e-300 && std::isfinite (det))
         {
-            auto solve = [&] (int col)
-            {
-                double m[3][3];
-                for (int a = 0; a < 3; ++a) for (int b = 0; b < 3; ++b) m[a][b] = b == col ? v[a] : M[a][b];
-                return (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-                      - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-                      + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])) / det;
-            };
-            B0 = solve (0); B1 = solve (1); B2 = solve (2);
+            const double invDet = 1.0 / det;
+            B0 = (c00 * v0 + c01 * v1 + c02 * v2) * invDet;
+            B1 = (c01 * v0 + c11 * v1 + c12 * v2) * invDet;
+            B2 = (c02 * v0 + c12 * v1 + c22 * v2) * invDet;
         }
         else
         {
@@ -990,6 +1005,8 @@ void EqCascade::reset() noexcept
 
 void EqCascade::setDesign (const eq::Digital& d, bool glide) noexcept
 {
+    plansDirty = true;
+    steadyBlocks = 0;
     if (d.numSections != target.numSections)
     {
         if (! glide)
@@ -1030,49 +1047,311 @@ void EqCascade::setDesign (const eq::Digital& d, bool glide) noexcept
     }
 }
 
+void EqCascade::ensurePlans() noexcept
+{
+    if (! plansDirty) return;
+    const int ns = target.numSections;
+    for (int s = 0; s < ns; ++s)
+    {
+        const auto& t = target.sections[(size_t) s];
+        const bool id = juce::exactlyEqual (t.b0, 1.0) && juce::exactlyEqual (t.b1, 0.0) && juce::exactlyEqual (t.b2, 0.0)
+                     && juce::exactlyEqual (t.a1, 0.0) && juce::exactlyEqual (t.a2, 0.0);
+        const bool u = id || (std::abs (t.b0 - 1.0) < 1.0e-12 && std::abs (t.b1 - t.a1) < 1.0e-12 && std::abs (t.b2 - t.a2) < 1.0e-12);
+        identity[(size_t) s] = id;
+        unity[(size_t) s] = u;
+        if (! id)
+            plans[(size_t) s] = BlockSectionPlan::fromBiquad (t.b0, t.b1, t.b2, t.a1, t.a2);
+    }
+    plansDirty = false;
+}
+
+bool EqCascade::isIdentity (int numChannels) noexcept
+{
+    if (ramping) return false;
+    const int ns = target.numSections;
+    if (ns == 0) return true;
+    ensurePlans();
+    const int nc = std::clamp (numChannels, 1, kMaxChannels);
+    for (int s = 0; s < ns; ++s)
+    {
+        if (identity[(size_t) s]) continue;
+        if (! unity[(size_t) s]) return false;
+        for (int c = 0; c < nc; ++c)
+        {
+            const auto& z = state[(size_t) (s * kMaxChannels + c)];
+            if (z[0] != 0.0 || z[1] != 0.0) return false;
+        }
+    }
+    return true;
+}
+
 void EqCascade::process (int ch, float* data, int n) noexcept
 {
     const int ns = target.numSections;
     if (ns == 0 || n <= 0) return;
+
+    if (! ramping)
+    {
+        MonoSection secs[eq::kMaxSections];
+        const int na = collectMonoSections (ch, secs, eq::kMaxSections);
+        int a = 0;
+        for (; a + 4 <= na; a += 4)
+        {
+            const BlockSectionPlan* ps[4] = { secs[a].plan, secs[a + 1].plan, secs[a + 2].plan, secs[a + 3].plan };
+            double* s1[4] = { secs[a].s1, secs[a + 1].s1, secs[a + 2].s1, secs[a + 3].s1 };
+            double* s2[4] = { secs[a].s2, secs[a + 1].s2, secs[a + 2].s2, secs[a + 3].s2 };
+            BlockSectionPlan::processMonoTdfCascade<4> (ps, s1, s2, data, n);
+        }
+        if (na - a == 3)
+        {
+            const BlockSectionPlan* ps[3] = { secs[a].plan, secs[a + 1].plan, secs[a + 2].plan };
+            double* s1[3] = { secs[a].s1, secs[a + 1].s1, secs[a + 2].s1 };
+            double* s2[3] = { secs[a].s2, secs[a + 1].s2, secs[a + 2].s2 };
+            BlockSectionPlan::processMonoTdfCascade<3> (ps, s1, s2, data, n);
+        }
+        else if (na - a == 2)
+        {
+            const BlockSectionPlan* ps[2] = { secs[a].plan, secs[a + 1].plan };
+            double* s1[2] = { secs[a].s1, secs[a + 1].s1 };
+            double* s2[2] = { secs[a].s2, secs[a + 1].s2 };
+            BlockSectionPlan::processMonoTdfCascade<2> (ps, s1, s2, data, n);
+        }
+        else if (na - a == 1)
+        {
+            secs[a].plan->processMono (*secs[a].s1, *secs[a].s2, data, n);
+        }
+        return;
+    }
 
     for (int s = 0; s < ns; ++s)
     {
         auto& z = state[(size_t) (s * kMaxChannels + ch)];
         double z1 = z[0], z2 = z[1];
         const auto& t = target.sections[(size_t) s];
-
-        if (! ramping)
+        const auto& c = current.sections[(size_t) s];
+        const double inv = 1.0 / (double) n;
+        const double db0 = (t.b0 - c.b0) * inv, db1 = (t.b1 - c.b1) * inv, db2 = (t.b2 - c.b2) * inv;
+        const double da1 = (t.a1 - c.a1) * inv, da2 = (t.a2 - c.a2) * inv;
+        double b0 = c.b0, b1 = c.b1, b2 = c.b2, a1 = c.a1, a2 = c.a2;
+        for (int i = 0; i < n; ++i)
         {
-            const double b0 = t.b0, b1 = t.b1, b2 = t.b2, a1 = t.a1, a2 = t.a2;
-            for (int i = 0; i < n; ++i)
-            {
-                const double x = data[i];
-                const double y = b0 * x + z1;
-                z1 = b1 * x - a1 * y + z2;
-                z2 = b2 * x - a2 * y;
-                data[i] = (float) y;
-            }
-        }
-        else
-        {
-            const auto& c = current.sections[(size_t) s];
-            const double inv = 1.0 / (double) n;
-            const double db0 = (t.b0 - c.b0) * inv, db1 = (t.b1 - c.b1) * inv, db2 = (t.b2 - c.b2) * inv;
-            const double da1 = (t.a1 - c.a1) * inv, da2 = (t.a2 - c.a2) * inv;
-            double b0 = c.b0, b1 = c.b1, b2 = c.b2, a1 = c.a1, a2 = c.a2;
-            for (int i = 0; i < n; ++i)
-            {
-                b0 += db0; b1 += db1; b2 += db2; a1 += da1; a2 += da2;
-                const double x = data[i];
-                const double y = b0 * x + z1;
-                z1 = b1 * x - a1 * y + z2;
-                z2 = b2 * x - a2 * y;
-                data[i] = (float) y;
-            }
+            b0 += db0; b1 += db1; b2 += db2; a1 += da1; a2 += da2;
+            const double x = data[i];
+            const double y = b0 * x + z1;
+            z1 = b1 * x - a1 * y + z2;
+            z2 = b2 * x - a2 * y;
+            data[i] = (float) y;
         }
 
         z[0] = flushDenormal (z1);
         z[1] = flushDenormal (z2);
+    }
+}
+
+void EqCascade::process (float* left, float* right, int n) noexcept
+{
+    const int ns = target.numSections;
+    if (ns == 0 || n <= 0) return;
+
+    if (! ramping)
+    {
+        ensurePlans();
+        int activeIdx[eq::kMaxSections];
+        int na = 0;
+        for (int s = 0; s < ns; ++s)
+        {
+            if (identity[(size_t) s]) continue;
+            const auto& l = state[(size_t) (s * kMaxChannels)];
+            const auto& r = state[(size_t) (s * kMaxChannels + 1)];
+            if (unity[(size_t) s] && l[0] == 0.0 && l[1] == 0.0 && r[0] == 0.0 && r[1] == 0.0) continue;
+            activeIdx[na++] = s;
+        }
+        if (na == 0) return;
+        if (na == 1)
+        {
+            const int s = activeIdx[0];
+            auto& l = state[(size_t) (s * kMaxChannels)];
+            auto& r = state[(size_t) (s * kMaxChannels + 1)];
+            plans[(size_t) s].processStereo (l[0], l[1], r[0], r[1], left, right, n);
+            return;
+        }
+        // Multiple sections: tile into L1-resident Double2[64] and run pairs via processDouble2Cascade!
+        constexpr int kTile = 64;
+        Double2 tile[kTile];
+        Double2 st1[eq::kMaxSections], st2[eq::kMaxSections];
+        for (int a = 0; a < na; ++a)
+        {
+            const int s = activeIdx[a];
+            const auto& l = state[(size_t) (s * kMaxChannels)];
+            const auto& r = state[(size_t) (s * kMaxChannels + 1)];
+            st1[a] = pair (l[0], r[0]);
+            st2[a] = pair (l[1], r[1]);
+        }
+        for (int off = 0; off < n; off += kTile)
+        {
+            const int m = std::min (kTile, n - off);
+            int i = 0;
+            for (; i + 4 <= m; i += 4)
+            {
+                Double2 l01, l23, r01, r23;
+                widen (load4 (left + off + i), l01, l23);
+                widen (load4 (right + off + i), r01, r23);
+                tile[i]     = zipLow (l01, r01);
+                tile[i + 1] = zipHigh (l01, r01);
+                tile[i + 2] = zipLow (l23, r23);
+                tile[i + 3] = zipHigh (l23, r23);
+            }
+            for (; i < m; ++i) tile[i] = pair ((double) left[off + i], (double) right[off + i]);
+
+            int a = 0;
+            for (; a + 4 <= na; a += 4)
+            {
+                const BlockSectionPlan* ps[4] = { &plans[(size_t) activeIdx[a]], &plans[(size_t) activeIdx[a + 1]],
+                                                  &plans[(size_t) activeIdx[a + 2]], &plans[(size_t) activeIdx[a + 3]] };
+                Double2* s1p[4] = { &st1[a], &st1[a + 1], &st1[a + 2], &st1[a + 3] };
+                Double2* s2p[4] = { &st2[a], &st2[a + 1], &st2[a + 2], &st2[a + 3] };
+                BlockSectionPlan::processDouble2TdfCascade<4> (ps, s1p, s2p, tile, m);
+            }
+            if (na - a == 3)
+            {
+                const BlockSectionPlan* ps[3] = { &plans[(size_t) activeIdx[a]], &plans[(size_t) activeIdx[a + 1]], &plans[(size_t) activeIdx[a + 2]] };
+                Double2* s1p[3] = { &st1[a], &st1[a + 1], &st1[a + 2] };
+                Double2* s2p[3] = { &st2[a], &st2[a + 1], &st2[a + 2] };
+                BlockSectionPlan::processDouble2TdfCascade<3> (ps, s1p, s2p, tile, m);
+            }
+            else if (na - a == 2)
+            {
+                const BlockSectionPlan* ps[2] = { &plans[(size_t) activeIdx[a]], &plans[(size_t) activeIdx[a + 1]] };
+                Double2* s1p[2] = { &st1[a], &st1[a + 1] };
+                Double2* s2p[2] = { &st2[a], &st2[a + 1] };
+                BlockSectionPlan::processDouble2TdfCascade<2> (ps, s1p, s2p, tile, m);
+            }
+            else if (na - a == 1)
+            {
+                plans[(size_t) activeIdx[a]].processDouble2 (st1[a], st2[a], tile, m);
+            }
+
+            i = 0;
+            for (; i + 4 <= m; i += 4)
+            {
+                store4 (left + off + i,  narrow (zipLow (tile[i], tile[i + 1]), zipLow (tile[i + 2], tile[i + 3])));
+                store4 (right + off + i, narrow (zipHigh (tile[i], tile[i + 1]), zipHigh (tile[i + 2], tile[i + 3])));
+            }
+            for (; i < m; ++i)
+            {
+                left[off + i]  = (float) first (tile[i]);
+                right[off + i] = (float) second (tile[i]);
+            }
+        }
+        for (int a = 0; a < na; ++a)
+        {
+            const int s = activeIdx[a];
+            state[(size_t) (s * kMaxChannels)]     = { flushDenormal (first (st1[a])),  flushDenormal (first (st2[a])) };
+            state[(size_t) (s * kMaxChannels + 1)] = { flushDenormal (second (st1[a])), flushDenormal (second (st2[a])) };
+        }
+        return;
+    }
+
+    for (int s = 0; s < ns; ++s)
+    {
+        auto& l = state[(size_t) (s * kMaxChannels)];
+        auto& r = state[(size_t) (s * kMaxChannels + 1)];
+        const auto& t = target.sections[(size_t) s];
+        Double2 z1 = pair (l[0], r[0]), z2 = pair (l[1], r[1]);
+        const auto& c = current.sections[(size_t) s];
+        const double inv = 1.0 / (double) n;
+        const Double2 db0 = pair ((t.b0 - c.b0) * inv), db1 = pair ((t.b1 - c.b1) * inv), db2 = pair ((t.b2 - c.b2) * inv);
+        const Double2 da1 = pair ((t.a1 - c.a1) * inv), da2 = pair ((t.a2 - c.a2) * inv);
+        Double2 b0 = pair (c.b0), b1 = pair (c.b1), b2 = pair (c.b2), a1 = pair (c.a1), a2 = pair (c.a2);
+        auto step = [&] (Double2 x) noexcept -> Double2
+        {
+            b0 += db0; b1 += db1; b2 += db2; a1 += da1; a2 += da2;
+            const Double2 y = z1 + b0 * x;
+            const Double2 t1 = z2 + b1 * x;
+            const Double2 t2 = b2 * x;
+            z1 = t1 - a1 * y;
+            z2 = t2 - a2 * y;
+            return y;
+        };
+        int i = 0;
+        for (; i + 4 <= n; i += 4)
+        {
+            Double2 l01, l23, r01, r23;
+            widen (load4 (left + i), l01, l23);
+            widen (load4 (right + i), r01, r23);
+            const Double2 y0 = step (zipLow  (l01, r01));
+            const Double2 y1 = step (zipHigh (l01, r01));
+            const Double2 y2 = step (zipLow  (l23, r23));
+            const Double2 y3 = step (zipHigh (l23, r23));
+            store4 (left + i,  narrow (zipLow  (y0, y1), zipLow  (y2, y3)));
+            store4 (right + i, narrow (zipHigh (y0, y1), zipHigh (y2, y3)));
+        }
+        for (; i < n; ++i)
+        {
+            const Double2 y = step (pair ((double) left[i], (double) right[i]));
+            left[i] = (float) first (y);
+            right[i] = (float) second (y);
+        }
+        l = { flushDenormal (first (z1)), flushDenormal (first (z2)) };
+        r = { flushDenormal (second (z1)), flushDenormal (second (z2)) };
+    }
+}
+
+int EqCascade::collectStereoSections (StereoSection* out, int maxOut) noexcept
+{
+    const int ns = target.numSections;
+    if (ns == 0) return 0;
+    ensurePlans();
+    int count = 0;
+    for (int s = 0; s < ns && count < maxOut; ++s)
+    {
+        if (identity[(size_t) s]) continue;
+        auto& l = state[(size_t) (s * kMaxChannels)];
+        auto& r = state[(size_t) (s * kMaxChannels + 1)];
+        if (unity[(size_t) s] && l[0] == 0.0 && l[1] == 0.0 && r[0] == 0.0 && r[1] == 0.0) continue;
+        out[count++] = { &plans[(size_t) s], &l[0], &l[1], &r[0], &r[1] };
+    }
+    return count;
+}
+
+int EqCascade::collectMonoSections (int ch, MonoSection* out, int maxOut) noexcept
+{
+    const int ns = target.numSections;
+    if (ns == 0 || ch < 0 || ch >= kMaxChannels) return 0;
+    ensurePlans();
+    int count = 0;
+    for (int s = 0; s < ns && count < maxOut; ++s)
+    {
+        if (identity[(size_t) s]) continue;
+        auto& z = state[(size_t) (s * kMaxChannels + ch)];
+        if (unity[(size_t) s] && z[0] == 0.0 && z[1] == 0.0) continue;
+        out[count++] = { &plans[(size_t) s], &z[0], &z[1] };
+    }
+    return count;
+}
+
+void EqCascade::processDouble2 (Double2* io, int n) noexcept
+{
+    StereoSection secs[eq::kMaxSections];
+    const int na = collectStereoSections (secs, eq::kMaxSections);
+    if (na == 0 || n <= 0) return;
+    int a = 0;
+    for (; a + 1 < na; a += 2)
+    {
+        Double2 s1a = pair (*secs[a].s1L,     *secs[a].s1R),     s2a = pair (*secs[a].s2L,     *secs[a].s2R);
+        Double2 s1b = pair (*secs[a + 1].s1L, *secs[a + 1].s1R), s2b = pair (*secs[a + 1].s2L, *secs[a + 1].s2R);
+        BlockSectionPlan::processDouble2Cascade (*secs[a].plan, s1a, s2a, *secs[a + 1].plan, s1b, s2b, io, n);
+        *secs[a].s1L     = flushDenormal (first (s1a));  *secs[a].s2L     = flushDenormal (first (s2a));
+        *secs[a].s1R     = flushDenormal (second (s1a)); *secs[a].s2R     = flushDenormal (second (s2a));
+        *secs[a + 1].s1L = flushDenormal (first (s1b));  *secs[a + 1].s2L = flushDenormal (first (s2b));
+        *secs[a + 1].s1R = flushDenormal (second (s1b)); *secs[a + 1].s2R = flushDenormal (second (s2b));
+    }
+    if (a < na)
+    {
+        Double2 s1a = pair (*secs[a].s1L, *secs[a].s1R), s2a = pair (*secs[a].s2L, *secs[a].s2R);
+        secs[a].plan->processDouble2 (s1a, s2a, io, n);
+        *secs[a].s1L = flushDenormal (first (s1a));  *secs[a].s2L = flushDenormal (first (s2a));
+        *secs[a].s1R = flushDenormal (second (s1a)); *secs[a].s2R = flushDenormal (second (s2a));
     }
 }
 

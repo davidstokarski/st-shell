@@ -53,23 +53,40 @@ public:
     void processChannel (int channel, float* samples, int numSamples) noexcept
     {
         float* line = data.data() + (size_t) channel * (size_t) size;
-        int w = writePos;
-        if (delay == 0)
+        // In pieces no longer than the delay: what comes out of a piece was then written before it.
+        const int most = delay > 0 ? std::min (delay, kPiece) : size;
+        float fresh[kPiece];
+        for (int done = 0, w = writePos; done < numSamples;)
         {
-            for (int i = 0; i < numSamples; ++i, w = (w + 1) & mask)
-                line[w] = samples[i];
-            return;
-        }
-        for (int i = 0; i < numSamples; ++i, w = (w + 1) & mask)
-        {
-            line[w] = samples[i];
-            samples[i] = line[(w - delay) & mask];
+            const int n = std::min (most, numSamples - done);
+            float* x = samples + done;
+            if (delay == 0)
+                write (line, w, x, n);
+            else
+            {
+                std::copy (x, x + n, fresh);
+                const int r = (w - delay) & mask, n1 = std::min (n, size - r);
+                std::copy (line + r, line + r + n1, x);
+                std::copy (line, line + (n - n1), x + n1);
+                write (line, w, fresh, n);
+            }
+            w = (w + n) & mask;
+            done += n;
         }
     }
 
     void advance (int numSamples) noexcept { writePos = (writePos + numSamples) & mask; }
 
 private:
+    static constexpr int kPiece = 256;
+
+    void write (float* line, int at, const float* x, int n) const noexcept
+    {
+        const int n1 = std::min (n, size - at);
+        std::copy (x, x + n1, line + at);
+        std::copy (x + n1, x + n, line);
+    }
+
     std::vector<float> data;
     int numCh = 1, maxDelay = 0, size = 1, mask = 0, writePos = 0, delay = 0;
 };

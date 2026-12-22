@@ -57,9 +57,97 @@ public:
     /** Per-block on one channel: runs every sample, returns the envelope at block end. */
     float processBlock (int channel, const float* samples, int numSamples) noexcept
     {
+        if (rmsBlend <= 0.0f)
+        {
+            float e = env[(size_t) channel];
+            const float att = attCoeff, rel = relCoeff;
+            const float r1 = 1.0f - rel, r2 = r1 * r1, r3 = r2 * r1, r4 = r2 * r2;
+            alignas (16) const float weights[4] = { r3 * rel, r2 * rel, r1 * rel, rel };   // (no vector brace-init: Windows)
+            const Float4 w = load4 (weights);
+            int i = 0;
+            for (; i + 4 <= numSamples; i += 4)
+            {
+                const Float4 a = magnitude (load4 (samples + i));
+                if (largest (a) <= e * r3)
+                {
+                    e = e * r4 + sum (a * w);
+                }
+                else
+                {
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        const float d = lane (a, k);
+                        e += (d > e ? att : rel) * (d - e);
+                    }
+                }
+            }
+            for (; i < numSamples; ++i)
+            {
+                const float d = std::abs (samples[i]);
+                e += (d > e ? att : rel) * (d - e);
+            }
+            env[(size_t) channel] = e < 1.0e-15f ? 0.0f : e;
+            return env[(size_t) channel];
+        }
         for (int i = 0; i < numSamples; ++i)
             processSample (channel, samples[i]);
         return getEnvelope (channel);
+    }
+
+    /** The same for channels 0 and 1 together. Returns the higher of their envelopes at block end. */
+    float processBlock (const float* left, const float* right, int numSamples) noexcept
+    {
+        if (rmsBlend <= 0.0f)
+        {
+            float e0 = env[0], e1 = env[1];
+            const float att = attCoeff, rel = relCoeff;
+            const float r1 = 1.0f - rel, r2 = r1 * r1, r3 = r2 * r1, r4 = r2 * r2;
+            alignas (16) const float weights[4] = { r3 * rel, r2 * rel, r1 * rel, rel };   // (no vector brace-init: Windows)
+            const Float4 w = load4 (weights);
+            int i = 0;
+            for (; i + 4 <= numSamples; i += 4)
+            {
+                const Float4 a0 = magnitude (load4 (left + i));
+                const Float4 a1 = magnitude (load4 (right + i));
+                if (largest (a0) <= e0 * r3)
+                    e0 = e0 * r4 + sum (a0 * w);
+                else
+                    for (int k = 0; k < 4; ++k) { const float d = lane (a0, k); e0 += (d > e0 ? att : rel) * (d - e0); }
+
+                if (largest (a1) <= e1 * r3)
+                    e1 = e1 * r4 + sum (a1 * w);
+                else
+                    for (int k = 0; k < 4; ++k) { const float d = lane (a1, k); e1 += (d > e1 ? att : rel) * (d - e1); }
+            }
+            for (; i < numSamples; ++i)
+            {
+                const float d0 = std::abs (left[i]), d1 = std::abs (right[i]);
+                e0 += (d0 > e0 ? att : rel) * (d0 - e0);
+                e1 += (d1 > e1 ? att : rel) * (d1 - e1);
+            }
+            env[0] = e0 < 1.0e-15f ? 0.0f : e0;
+            env[1] = e1 < 1.0e-15f ? 0.0f : e1;
+            return std::max (env[0], env[1]);
+        }
+        float m0 = msEnv[0], m1 = msEnv[1], e0 = env[0], e1 = env[1];
+        const float att = attCoeff, rel = relCoeff, rms = rmsCoeff, blend = rmsBlend;
+        auto step = [=] (float x, float& m, float& e)
+        {
+            m += rms * (x * x - m);
+            m = m < 1.0e-30f ? 0.0f : m;
+            const float a = std::abs (x);
+            const float d = a + blend * (std::sqrt (m) - a);
+            e += (d > e ? att : rel) * (d - e);
+            e = e < 1.0e-15f ? 0.0f : e;
+        };
+        for (int i = 0; i < numSamples; ++i)
+        {
+            step (left[i], m0, e0);
+            step (right[i], m1, e1);
+        }
+        msEnv[0] = m0; msEnv[1] = m1;
+        env[0] = e0; env[1] = e1;
+        return std::max (e0, e1);
     }
 
     /** Per-block, optionally writing the per-sample envelope into envOut (may be nullptr). */

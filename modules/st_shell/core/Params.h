@@ -70,4 +70,48 @@ struct Ref
     bool  getBool() const noexcept  { return get() >= 0.5f; }
 };
 
+/** Tells the audio thread whether any parameter has changed since it last asked: for processors with hundreds of
+    parameters that would otherwise read them all in every block to find them as they were.
+
+        if (changes.take()) readSettings();       // the first time always true
+
+    Make it a member after everything the parameters are created with. Not for parameters that are modulated. */
+class ChangeWatcher : private juce::AudioProcessorValueTreeState::Listener
+{
+public:
+    explicit ChangeWatcher (juce::AudioProcessorValueTreeState& s) : state (s) { forAll ([this] (const juce::String& id) { state.addParameterListener (id, this); }); }
+    ~ChangeWatcher() override { forAll ([this] (const juce::String& id) { state.removeParameterListener (id, this); }); }
+
+    /** True if something has changed since the last call. Any thread, no locks. */
+    bool take() noexcept { return changed.load (std::memory_order_relaxed) && changed.exchange (false, std::memory_order_acq_rel); }
+    void mark() noexcept { gen.fetch_add (1, std::memory_order_release); changed.store (true, std::memory_order_release); }
+    /** Monotonic change counter (for background workers to skip polling when idle). */
+    uint32_t generation() const noexcept { return gen.load (std::memory_order_acquire); }
+    /** Optional worker thread to notify immediately on message-thread parameter edits (never called from audio thread). */
+    void setWakeThread (juce::Thread* t) noexcept { wakeThread.store (t, std::memory_order_release); }
+
+private:
+    // a listener of the state (not of the parameter itself): called after the value that Ref reads has been written
+    void parameterChanged (const juce::String&, float) override
+    {
+        mark();
+        if (auto* t = wakeThread.load (std::memory_order_acquire))
+            if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+                if (mm->isThisTheMessageThread())
+                    t->notify();
+    }
+
+    template <typename F> void forAll (F&& f)
+    {
+        for (auto* p : state.processor.getParameters())
+            if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (p))
+                if (state.getParameter (r->paramID) != nullptr) f (r->paramID);
+    }
+
+    juce::AudioProcessorValueTreeState& state;
+    std::atomic<bool> changed { true };
+    std::atomic<uint32_t> gen { 1 };
+    std::atomic<juce::Thread*> wakeThread { nullptr };
+};
+
 } // namespace st::params

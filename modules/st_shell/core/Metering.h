@@ -31,6 +31,8 @@ private:
     std::array<float, maxChannels> meanSquare {};
     std::atomic<int> channelsSeen { 2 };
     float rmsCoeff = 0.999f;
+    float rmsA16 = 0.98412f;
+    alignas (16) float rmsWeights[16] {};
 };
 
 //==============================================================================

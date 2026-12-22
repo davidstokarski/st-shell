@@ -1,5 +1,13 @@
 #pragma once
 
+/** a == b: every member is equal, numbers exactly (that is what "has anything changed?" asks; compilers warn about it).
+    Inside the struct: ST_EQUAL_IF_ALL_MEMBERS_ARE (MySettings) */
+#define ST_EQUAL_IF_ALL_MEMBERS_ARE(Type) \
+    JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wfloat-equal") \
+    bool operator== (const Type&) const = default; \
+    JUCE_END_IGNORE_WARNINGS_GCC_LIKE
+
+
 namespace st::platform
 {
 

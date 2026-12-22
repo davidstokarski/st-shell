@@ -79,19 +79,25 @@ public:
 private:
     struct Curve
     {
-        float downT, downSlope, upT, upSlope, knee, maxUp, floorDb, fadeDb, depth;
+        float downT, downSlope, upT, upSlope, knee, invTwoW, maxUp, floorDb, fadeDb, invFadeDb, depth;
     };
     static float curveGainDb (float x, const Curve& c) noexcept;
     Curve currentCurve() const noexcept;
+    static float blockGainDb (float x, const Curve& c) noexcept;
+    static Float4 blockGainDb4 (Float4 x, const Curve& c) noexcept;
     void updateBallistics() noexcept;
+    void processSteady (float* const* out, const float* const* det, int chans, int numSamples, float* lastGain) noexcept;
 
     enum { sDownT, sDownSlope, sUpT, sUpSlope, sKnee, sMaxUp, sDepth, sLink, sBlend, kNumSmoothers };
+
+    static constexpr int kPiece = 128;   // samples worked on at a time while no setting moves
 
     Params params;
     std::array<LinearSmoother, kNumSmoothers> smoothers;
     double fs = 48000.0;
     int numCh = 2;
     float attCoeff = 1.0f, relCoeff = 1.0f, rmsCoeff = 1.0f;
+    BlockPolePlan rmsPlan;
     std::array<float, kMaxChannels> env {}, meanSq {};
     bool firstBlock = true;
 };

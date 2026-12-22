@@ -1272,6 +1272,173 @@ void testConvolver()
         check (err < 1.0e-4, fmt ("convolver IR swap (err %.2e)", err));
     }
 }
+
+/** The fast forms next to the plain ones they replace. */
+void testFastForms()
+{
+    std::printf ("== Fast forms ==\n");
+    juce::Random r (77);
+    auto noise = [&] (int n) { std::vector<float> x ((size_t) n); for (auto& v : x) v = r.nextFloat() * 2.0f - 1.0f; return x; };
+    auto largest = [] (const std::vector<float>& a, const std::vector<float>& b)
+    {
+        double e = 0.0;
+        for (size_t i = 0; i < a.size(); ++i) e = std::max (e, (double) std::abs (a[i] - b[i]));
+        return e;
+    };
+
+    // ---- approximations over the range they are used in
+    {
+        double e1 = 0, e2 = 0, e3 = 0, e4 = 0, e5 = 0;
+        for (int i = 0; i <= 200000; ++i)
+        {
+            const double t = i / 200000.0;
+            const auto db = (float) (-120.0 + 160.0 * t);
+            const double g = std::pow (10.0, (double) db / 20.0);
+            e1 = std::max (e1, std::abs (quickDbToGain (db) / g - 1.0));
+            e1 = std::max (e1, std::abs (lane (quickDbToGain (four (db)), i & 3) / g - 1.0));
+            e2 = std::max (e2, std::abs (quickGainToDb ((float) g) - 20.0 * std::log10 ((double) (float) g)));
+            e2 = std::max (e2, std::abs (lane (quickGainToDb (four ((float) g)), i & 3) - 20.0 * std::log10 ((double) (float) g)));
+            e3 = std::max (e3, std::abs (quickSine (t * 3.0 - 1.0) - std::sin (juce::MathConstants<double>::twoPi * (t * 3.0 - 1.0))));
+            e4 = std::max (e4, std::abs (quickExp2 (-60.0 * t) / std::exp2 (-60.0 * t) - 1.0));
+            e5 = std::max (e5, (double) std::abs (quickTanh ((float) (t * 16.0 - 8.0)) - std::tanh ((float) (t * 16.0 - 8.0))));
+        }
+        check (e1 < 3.0e-6, fmt ("dB to gain (relative error %.1e)", e1));
+        check (e2 < 5.0e-5, fmt ("gain to dB (error %.1e dB)", e2));
+        check (e3 < 1.0e-12, fmt ("sine (error %.1e)", e3));
+        check (e4 < 1.0e-10, fmt ("exp2 (relative error %.1e)", e4));
+        check (e5 < 2.0e-6, fmt ("tanh (error %.1e)", e5));
+    }
+
+    // ---- filters: blocks of every size against one sample at a time
+    for (int size : { 1, 2, 3, 4, 5, 7, 16, 33, 512 })
+    {
+        const int n = 4096;
+        const auto inL = noise (n), inR = noise (n);
+        auto compare = [&] (auto& blocks, auto& singles, const char* what)
+        {
+            auto l = inL, rr = inR, pl = inL, pr = inR;
+            for (int i = 0; i < n; i += size)
+            {
+                const int m = std::min (size, n - i);
+                blocks.process (l.data() + i, m, 0);
+                blocks.process (rr.data() + i, m, 1);
+            }
+            for (int i = 0; i < n; ++i) { pl[(size_t) i] = singles.processSample (0, pl[(size_t) i]); pr[(size_t) i] = singles.processSample (1, pr[(size_t) i]); }
+            double e = std::max (largest (l, pl), largest (rr, pr));
+            check (e < 1.0e-6, fmt ("%s in blocks of %d (error %.1e)", what, size, e));
+
+            blocks.reset();
+            l = inL; rr = inR;
+            for (int i = 0; i < n; i += size) blocks.process (l.data() + i, rr.data() + i, std::min (size, n - i));
+            e = std::max (largest (l, pl), largest (rr, pr));
+            check (e < 1.0e-6, fmt ("%s in stereo blocks of %d (error %.1e)", what, size, e));
+        };
+        Biquad b1, b2;
+        for (auto* b : { &b1, &b2 }) { b->reset(); b->setParameters (BiquadType::peak, 48000.0, 60.0, 4.0, 9.0); }
+        compare (b1, b2, "biquad");
+        Svf v1, v2;
+        for (auto* v : { &v1, &v2 }) { v->prepare (48000.0, 2); v->setParameters (SvfMode::lowShelf, 120.0, 0.7, 9.0); }
+        compare (v1, v2, "state variable filter");
+        OnePole o1, o2;
+        for (auto* o : { &o1, &o2 }) { o->prepare (48000.0, 2); o->setType (OnePoleType::highPass); o->setCutoff (20.0); }
+        compare (o1, o2, "one pole");
+    }
+
+    // ---- transform: against the straight sum, and there and back
+    for (int order : { 5, 6, 9, 12 })
+    {
+        const int n = 1 << order;
+        RealFft fft (order);
+        const auto x = noise (n);
+        std::vector<float> bins ((size_t) n + 2), back ((size_t) n);
+        fft.forwardPairs (x.data(), bins.data());
+        double e = 0.0;
+        for (int k : { 0, 1, n / 8 + 1, n / 2 })
+        {
+            double re = 0.0, im = 0.0;
+            for (int i = 0; i < n; ++i)
+            {
+                const double a = juce::MathConstants<double>::twoPi * (double) ((long long) k * i % n) / n;
+                re += x[(size_t) i] * std::cos (a); im -= x[(size_t) i] * std::sin (a);
+            }
+            e = std::max ({ e, std::abs (re - bins[(size_t) (2 * k)]), std::abs (im - bins[(size_t) (2 * k + 1)]) });
+        }
+        check (e < 2.0e-4 * std::sqrt ((double) n), fmt ("transform of %d (error %.1e)", n, e));
+        fft.inversePairs (bins.data(), back.data());
+        check (largest (x, back) < 2.0e-6, fmt ("transform of %d and back (error %.1e)", n, largest (x, back)));
+    }
+
+    // ---- convolver: no latency beyond the impulse response's own with Timing::immediate
+    for (int partition : { 64, 256 })
+        for (int length : { 1, 100, 1000 })
+            for (int size : { 1, 37, 512 })
+                for (auto timing : { PartitionedConvolver::Timing::onePartition, PartitionedConvolver::Timing::immediate })
+                {
+                    const int n = 3000;
+                    PartitionedConvolver conv;
+                    conv.prepare (partition, length, 2, 2, timing);
+                    auto mid = noise (length), side = noise (length);
+                    for (int i = 0; i < length; ++i) { mid[(size_t) i] *= 0.1f; side[(size_t) i] *= 0.1f; }
+                    const float* irs[2] = { mid.data(), side.data() };
+                    conv.writeImpulseResponses (PartitionedConvolver::Routing::midSide, irs, length);
+                    // let the change of impulse response pass
+                    std::vector<float> quietL (8192, 0.0f), quietR (8192, 0.0f);
+                    float* quiet[2] = { quietL.data(), quietR.data() };
+                    conv.process (quiet, 2, 8192);
+                    const auto inL = noise (n), inR = noise (n);
+                    auto l = inL, rr = inR;
+                    for (int i = 0; i < n; i += size)
+                    {
+                        float* ch[2] = { l.data() + i, rr.data() + i };
+                        conv.process (ch, 2, std::min (size, n - i));
+                    }
+                    const int late = conv.getLatencySamples();
+                    check (late == (timing == PartitionedConvolver::Timing::immediate ? 0 : partition), "convolver latency");
+                    double e = 0.0;
+                    for (int i = late; i < n; i += 13)
+                    {
+                        double m = 0.0, s2 = 0.0;
+                        for (int k = 0; k < length && k <= i - late; ++k)
+                        {
+                            const double a = inL[(size_t) (i - late - k)], b = inR[(size_t) (i - late - k)];
+                            m += 0.5 * (a + b) * mid[(size_t) k]; s2 += 0.5 * (a - b) * side[(size_t) k];
+                        }
+                        e = std::max ({ e, std::abs (m + s2 - l[(size_t) i]), std::abs (m - s2 - rr[(size_t) i]) });
+                    }
+                    check (e < 1.0e-5, fmt ("convolver, partition %d, %d taps, blocks of %d, %d samples late (error %.1e)", partition, length, size, late, e));
+                }
+
+    // ---- oversampler: the same filters as JUCE's
+    for (int index = 1; index <= 4; ++index)
+        for (int size : { 1, 31, 256 })
+        {
+            const int n = 2048;
+            Oversampler mine;
+            mine.prepare (48000.0, 256, 2);
+            mine.setFactorIndex (index);
+            mine.reset();
+            juce::dsp::Oversampling<float> theirs (2, (size_t) index, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
+            theirs.initProcessing (256);
+            auto l = noise (n), rr = noise (n), l2 = l, rr2 = rr;
+            double e = 0.0;
+            auto bend = [] (juce::dsp::AudioBlock<float> up)
+            {
+                for (size_t c = 0; c < up.getNumChannels(); ++c)
+                    for (size_t i = 0; i < up.getNumSamples(); ++i) { auto& v = up.getChannelPointer (c)[i]; v = v - 0.2f * v * v * v; }
+            };
+            for (int i = 0; i < n; i += size)
+            {
+                const auto m = (size_t) std::min (size, n - i);
+                float* a1[2] = { l.data() + i, rr.data() + i };
+                float* a2[2] = { l2.data() + i, rr2.data() + i };
+                juce::dsp::AudioBlock<float> b1 (a1, 2, m), b2 (a2, 2, m);
+                bend (mine.processUp (b1)); mine.processDown (b1);
+                bend (theirs.processSamplesUp (b2)); theirs.processSamplesDown (b2);
+            }
+            e = std::max (largest (l, l2), largest (rr, rr2));
+            check (e < 2.0e-6, fmt ("oversampler %dx in blocks of %d (error %.1e)", 1 << index, size, e));
+        }
+}
 } // namespace
 
 int main()
@@ -1290,6 +1457,7 @@ int main()
     testCutsNeat();
     testConvolver();
     testStft();
+    testFastForms();
     benchmark();
 
     const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
