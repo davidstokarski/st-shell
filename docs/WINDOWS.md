@@ -64,3 +64,8 @@ What to look at, since the automatic checks can't judge it:
 - `ST_COPY_AFTER_BUILD` is off by default on Windows (the VST3 folder needs administrator rights).
 - The C++ runtime is linked statically; sources are compiled as UTF-8.
 - Builds are not code-signed: a downloaded `.exe` or `Install.cmd` shows a SmartScreen warning. DAWs load the VST3s regardless.
+- Every `juce::Image` is a Direct2D picture on the graphics card (GitHub's machines have none: a software rasteriser draws,
+  on the processor). Direct2D draws later, on its own, and when a `juce::Graphics` on a picture ends JUCE reads the picture
+  back into memory, which waits until it is drawn. Paint-time tests therefore paint into **ARGB** pictures: an RGB one is
+  converted pixel by pixel on the way back (about 20 ms for a whole window at 2x on GitHub's machine, 2.4 ms on an M3),
+  which is no part of what a window costs. ST Vox's `--paint-profile` times each component that way.
