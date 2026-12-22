@@ -1345,7 +1345,7 @@ void testFastForms()
     }
 
     // ---- transform: against the straight sum, and there and back
-    for (int order : { 5, 6, 9, 12 })
+    for (int order = 5; order <= 14; ++order)
     {
         const int n = 1 << order;
         RealFft fft (order);
@@ -1353,7 +1353,7 @@ void testFastForms()
         std::vector<float> bins ((size_t) n + 2), back ((size_t) n);
         fft.forwardPairs (x.data(), bins.data());
         double e = 0.0;
-        for (int k : { 0, 1, n / 8 + 1, n / 2 })
+        for (int k : { 0, 1, 2, 5, n / 8 + 1, n / 4 - 1, n / 4, n / 4 + 1, n / 2 - 2, n / 2 - 1, n / 2 })
         {
             double re = 0.0, im = 0.0;
             for (int i = 0; i < n; ++i)
@@ -1366,6 +1366,31 @@ void testFastForms()
         check (e < 2.0e-4 * std::sqrt ((double) n), fmt ("transform of %d (error %.1e)", n, e));
         fft.inversePairs (bins.data(), back.data());
         check (largest (x, back) < 2.0e-6, fmt ("transform of %d and back (error %.1e)", n, largest (x, back)));
+
+        // the other forms say the same: apart, unscaled, only the second half, even and odd samples in place
+        const auto h = (size_t) n / 2;
+        std::vector<float> re (h), im (h), re2 (h), im2 (h), whole ((size_t) n), late (h);
+        auto off = [&] (const std::vector<float>& real, const std::vector<float>& imag, float by)
+        {
+            double most = std::max (std::abs (by * real[0] - bins[0]), std::abs (by * imag[0] - bins[(size_t) n]));
+            for (size_t k = 1; k < h; ++k) most = std::max ({ most, (double) std::abs (by * real[k] - bins[2 * k]), (double) std::abs (by * imag[k] - bins[2 * k + 1]) });
+            return most;
+        };
+        fft.forwardUnscaled (x.data(), re.data(), im.data());
+        for (size_t i = 0; i < h; ++i) { re2[i] = x[2 * i]; im2[i] = x[2 * i + 1]; }
+        fft.forwardSplitUnscaled (re2.data(), im2.data());
+        e = std::max (off (re, im, fft.forwardScale()), off (re2, im2, fft.forwardScale()));
+        check (e < 1.0e-6 * n, fmt ("transform of %d, unscaled and in place (error %.1e)", n, e));
+        const float scale = fft.forwardScale() * fft.inverseScale();
+        auto reA = re, imA = im, reB = re, imB = im;
+        fft.inverseUnscaled (reA.data(), imA.data(), whole.data());
+        fft.inverseSecondHalfUnscaled (reB.data(), imB.data(), late.data());
+        fft.inverseSplitUnscaled (re2.data(), im2.data());
+        e = 0.0;
+        for (size_t i = 0; i < h; ++i)
+            e = std::max ({ e, (double) std::abs (scale * whole[2 * i] - x[2 * i]), (double) std::abs (scale * whole[2 * i + 1] - x[2 * i + 1]), (double) std::abs (scale * late[i] - x[h + i]),
+                            (double) std::abs (scale * re2[i] - x[2 * i]), (double) std::abs (scale * im2[i] - x[2 * i + 1]) });
+        check (e < 2.0e-6, fmt ("transform of %d back, unscaled, second half and in place (error %.1e)", n, e));
     }
 
     // ---- convolver: no latency beyond the impulse response's own with Timing::immediate
