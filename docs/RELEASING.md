@@ -52,7 +52,8 @@ own. The website offers both systems for every plug-in, so a release isn't finis
 
 `scripts/release-bundle.sh` (in st-shell) downloads every plug-in's latest release zip, puts all the bundles in one
 `ST Plugins <date>/` folder with an INSTALL.txt, and publishes it as an st-shell release `bundle-<date>` (marked latest),
-assets `ST-Plugins-<date>-macOS.zip` and `ST-Plugins-macOS.zip`. Run it after releasing any plug-in. The website's
+assets `ST-Plugins-<date>-macOS.zip` and `ST-Plugins-macOS.zip`. Run it after releasing any plug-in; for a second
+bundle on the same day set `ST_BUNDLE_DATE=<date>-2`, or the first one's files are replaced. The website's
 "Download all" button links to the stable
 `https://github.com/davidstokarski/st-shell/releases/latest/download/ST-Plugins-macOS.zip`, and each plug-in's button to
 `https://github.com/davidstokarski/<repo>/releases/latest/download/<Slug>-macOS.zip` (through its `/api/download/<slug>`

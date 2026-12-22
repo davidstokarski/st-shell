@@ -4,6 +4,7 @@
 #
 #   scripts/release-bundle.sh              # builds dist/ST-Plugins-<date>-macOS.zip + dist/ST-Plugins-macOS.zip, uploads
 #   scripts/release-bundle.sh --no-upload
+#   ST_BUNDLE_DATE=2026.12.22-2 scripts/release-bundle.sh   # a second bundle on the same day, beside the first
 #
 # Stable download link (what the website uses):
 #   https://github.com/davidstokarski/st-shell/releases/latest/download/ST-Plugins-macOS.zip
@@ -27,7 +28,7 @@ PLUGINS=(
     "st-dn      ST-DN      ST DN"
     "st-ag      ST-AG      ST AG"
 )
-DATE="$(date +%Y.%m.%d)"
+DATE="${ST_BUNDLE_DATE:-$(date +%Y.%m.%d)}"
 UPLOAD=1
 [[ "${1:-}" == "--no-upload" ]] && UPLOAD=0
 
