@@ -881,6 +881,273 @@ void testEqDesign()
     }
 }
 
+/** Every band design is stable: each section's poles lie strictly inside the unit circle, for every shape, slope, Q,
+    gain, frequency (10 Hz .. 30 kHz) and sample rate (cuts in both styles), and no pole close to the circle rings as a
+    resonance the analog band doesn't have. Regression: a steep, very resonant shelf far below the sample rate (low shelf
+    20 Hz, 48 dB/oct, Q 30, -24 dB at 48 kHz) had a pole at radius 1.0034 and its output blew up; very wide cut bells
+    and shelves or bells near / past Nyquist had poles on the circle or needle-sharp ones (13702 of these designs were
+    unstable). */
+void testEqStability()
+{
+    std::printf ("EqDesign: every design is stable\n");
+    using namespace st::dsp::eq;
+    const EqShape shapes[] = { EqShape::bell, EqShape::lowShelf, EqShape::lowCut, EqShape::highShelf, EqShape::highCut,
+                               EqShape::notch, EqShape::bandPass, EqShape::tiltShelf, EqShape::flatTilt, EqShape::allPass };
+    const char* names[] = { "bell", "lowShelf", "lowCut", "highShelf", "highCut", "notch", "bandPass", "tiltShelf", "flatTilt", "allPass" };
+
+    auto poleRadius = [] (const BiquadCoeffs& c)
+    {
+        const auto root = std::sqrt (std::complex<double> (c.a1 * c.a1 - 4.0 * c.a2));
+        return std::max (std::abs (0.5 * (-c.a1 + root)), std::abs (0.5 * (-c.a1 - root)));
+    };
+    // the stability triangle, on the coefficients as they run (exact where the root formula loses digits)
+    auto stable = [] (const BiquadCoeffs& c)
+    {
+        return std::isfinite (c.b0 + c.b1 + c.b2 + c.a1 + c.a2) && c.a2 < 1.0 && std::abs (c.a1) < 1.0 + c.a2;
+    };
+    // where a section's poles ring: the angle of its largest pole, in Hz
+    auto poleHz = [] (const BiquadCoeffs& c, double fs)
+    {
+        const double disc = c.a1 * c.a1 - 4.0 * c.a2;
+        if (disc < 0.0) return std::atan2 (std::sqrt (-disc), -c.a1) * fs / kTwoPi;
+        return -c.a1 >= 0.0 ? 0.0 : 0.5 * fs;
+    };
+
+    const auto t0 = std::chrono::steady_clock::now();
+    long designs = 0;
+    int unstable = 0, spurious = 0;
+    double largest = 0.0, loudest = 0.0;
+    std::string where, firstBad, loudestWhere;
+    for (double fs : { 44100.0, 48000.0, 96000.0, 192000.0 })
+        for (int si = 0; si < 10; ++si)
+        {
+            const auto shape = shapes[si];
+            const bool cut = shape == EqShape::lowCut || shape == EqShape::highCut;
+            for (auto style : { CutStyle::bilinear, CutStyle::matched })
+            {
+                if (style == CutStyle::matched && ! cut) continue;
+                for (int order = 1; order <= kMaxOrder; ++order)
+                {
+                    if (order > 1 && ! hasSlope (shape)) break;
+                    for (double q : { 0.7071, 0.025, 0.1, 0.4, 2.0, 5.0, 12.0, 30.0, 40.0 })
+                    {
+                        for (double g : { -60.0, -24.0, -12.0, -3.0, 3.0, 12.0, 24.0, 60.0 })
+                        {
+                            for (int fi = 0; fi < 25; ++fi)
+                            {
+                                const double f = 10.0 * std::pow (3000.0, fi / 24.0);   // 10 Hz .. 30 kHz
+                                const auto a = designAnalog (EqBandSpec { shape, f, hasGain (shape) ? g : 0.0, q, order });
+                                const auto d = designDigital (a, fs, style);
+                                const auto at = [&] (double hz) { return fmt ("%s %g Hz, order %d, Q %g, %g dB, fs %g", names[si], f, order, q, g, fs) + (hz >= 0.0 ? fmt (", at %.1f Hz", hz) : std::string()); };
+                                ++designs;
+                                // the loudest the analog band gets: a grid up to Nyquist, and each section's own frequency
+                                double analogMax = a.magnitude (f);
+                                for (int k = 0; k < 24; ++k) analogMax = std::max (analogMax, a.magnitude (10.0 * std::pow (0.05 * fs, k / 23.0)));
+                                for (int i = 0; i < a.numSections; ++i)
+                                {
+                                    const auto& as = a.sections[(size_t) i];
+                                    analogMax = std::max (analogMax, a.magnitude ((as.firstOrder ? as.d0 : std::sqrt (as.d0)) / kTwoPi));
+                                }
+                                for (int i = 0; i < d.numSections; ++i)
+                                {
+                                    const auto& c = d.sections[(size_t) i];
+                                    const double r = poleRadius (c);
+                                    if (r > largest) { largest = r; where = at (-1.0); }
+                                    if (! stable (c) || ! (r < 1.0))
+                                    {
+                                        if (unstable++ == 0) firstBad = at (-1.0) + fmt (": section %d radius %.7f", i, r);
+                                        break;
+                                    }
+                                    // no needle-sharp resonance the analog band doesn't have: where a pole that close to the
+                                    // circle rings, the band is no louder than the analog band ever gets (+12 dB). (Broader
+                                    // errors near Nyquist are the matching tests' business.)
+                                    if (r > 0.999 && ! (cut && style == CutStyle::bilinear))   // (bilinear cuts: testCutsNeat)
+                                    {
+                                        const double hz = poleHz (c, fs);
+                                        const double over = std::abs (d.response (hz, fs)) / std::max (1.0e-12, std::max (analogMax, a.magnitude (hz)));
+                                        if (over > loudest) { loudest = over; loudestWhere = at (hz); }
+                                        if (over > 4.0) ++spurious;
+                                    }
+                                }
+                            }
+                            if (! hasGain (shape)) break;
+                        }
+                        if (! hasQ (shape)) break;
+                    }
+                }
+            }
+        }
+    const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+    std::printf ("  %ld designs (%.1f s): largest pole radius %.9f (%s), unstable %d%s%s\n", designs, secs, largest, where.c_str(),
+                 unstable, unstable > 0 ? ", first: " : "", firstBad.c_str());
+    std::printf ("  loudest needle-sharp pole (radius > 0.999) against the analog band: %+.2f dB (%s), over +12 dB: %d\n", toDb (loudest), loudestWhere.c_str(), spurious);
+    check (unstable == 0, fmt ("every design stable (%d unstable, first: %s)", unstable, firstBad.c_str()));
+    check (largest < 1.0, fmt ("largest pole radius below 1 (%.9f)", largest));
+    check (spurious == 0, fmt ("no needle-sharp pole rings louder than the analog band (%d sections, worst %+.1f dB: %s)", spurious, toDb (loudest), loudestWhere.c_str()));
+
+    // The reported case, as audio: stable, finite, and still the analog curve (the fix must not flatten the resonance).
+    {
+        const double fs = 48000.0;
+        const EqBandSpec spec { EqShape::lowShelf, 20.0, -24.0, 30.0, 8 };
+        const auto a = designAnalog (spec);
+        const auto d = designDigital (a, fs);
+        double r = 0.0, worst = 0.0;
+        for (int i = 0; i < d.numSections; ++i) r = std::max (r, poleRadius (d.sections[(size_t) i]));
+        for (int k = 0; k < 200; ++k)
+        {
+            const double hz = 10.0 * std::pow (2000.0, k / 199.0);
+            worst = std::max (worst, std::abs (toDb (a.magnitude (hz)) - toDb (std::abs (d.response (hz, fs)))));
+        }
+        EqCascade cascade;
+        cascade.setDesign (d, false);
+        std::vector<float> x ((size_t) (4.0 * fs), 0.0f);
+        x[0] = 1.0f;
+        for (size_t start = 0; start < x.size(); start += 512)
+        {
+            cascade.process (0, x.data() + start, (int) std::min<size_t> (512, x.size() - start));
+            cascade.advance();
+        }
+        bool finite = true;
+        double peak = 0.0, tail = 0.0;
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            finite &= std::isfinite (x[i]);
+            peak = std::max (peak, (double) std::abs (x[i]));
+            if (i >= x.size() - (size_t) fs) tail = std::max (tail, (double) std::abs (x[i]));
+        }
+        std::printf ("  low shelf 20 Hz, 48 dB/oct, Q 30, -24 dB @48k: pole radius %.9f, |analog - digital| %.3f dB to 20 kHz, impulse peak %.3g, last second %.3g\n",
+                     r, worst, peak, tail);
+        check (r < 1.0 && finite && peak < 10.0 && tail < 1.0e-3, "steep resonant low shelf at 20 Hz is stable as audio");
+        check (worst < 0.5, fmt ("steep resonant low shelf at 20 Hz follows the analog curve (worst %.3f dB)", worst));
+    }
+
+    // Sections the inverted design can't make (its fit put a pole on the unit circle) are made the right way up, and
+    // still keep DC: a cut bell as wide as it goes (pole at z = 1 before) and a resonant high shelf past Nyquist.
+    for (const auto& [spec, fs] : { std::pair { EqBandSpec { EqShape::bell, 10.0, -60.0, 0.1, 2 }, 44100.0 },
+                                    std::pair { EqBandSpec { EqShape::highShelf, 30000.0, 12.0, 40.0, 2 }, 44100.0 } })
+    {
+        const auto a = designAnalog (spec);
+        const auto d = designDigital (a, fs);
+        bool ok = true;
+        for (int i = 0; i < d.numSections; ++i) ok &= stable (d.sections[(size_t) i]);
+        const double dc = std::abs (toDb (std::abs (d.response (0.0, fs))) - toDb (a.magnitude (0.0)));
+        double worst = 0.0;
+        for (int k = 0; k < 100; ++k)
+        {
+            const double hz = 10.0 * std::pow (std::min (20000.0, 0.45 * fs) / 10.0, k / 99.0);
+            worst = std::max (worst, std::abs (toDb (a.magnitude (hz)) - toDb (std::abs (d.response (hz, fs)))));
+        }
+        std::printf ("  %s %g Hz, Q %g, %+g dB @%g: DC off by %.3f dB, worst %.2f dB to 20 kHz\n", spec.shape == EqShape::bell ? "bell" : "high shelf",
+                     spec.freq, spec.q, spec.gainDb, fs, dc, worst);
+        check (ok && dc < 0.5, fmt ("%s at %g Hz, Q %g: stable and keeps DC (off by %.3f dB)", spec.shape == EqShape::bell ? "wide cut bell" : "resonant high shelf",
+                                    spec.freq, spec.q, dc));
+        if (spec.shape == EqShape::bell) check (worst < 0.5, fmt ("wide cut bell at 10 Hz follows the analog curve (worst %.3f dB)", worst));
+    }
+}
+
+/** Bands near and past Nyquist follow the analog curve. Sections the standard matched design can only do roughly (a
+    resonance at or past 0.95 Nyquist, resonant zeros past 0.9 Nyquist, a numerator fit that clamps a zero onto the unit
+    circle, a level at DC that is off) get the best of a few other designs; a band takes them only if it then follows the
+    analog curve better as a whole. Before: a notch at 21.5 kHz, 120 dB/oct, Q 30 at 44.1 kHz rang 100 dB loud at 13.9 kHz; resonant high shelves
+    at 30 kHz were 14-20 dB off; bands from a quarter of the sample rate up were up to 43 (shelves) to 86 dB (band pass)
+    off; +60 dB bells at 10-40 Hz, Q 0.1 or less had a zero at DC (80 dB off there). */
+void testEqNearNyquist()
+{
+    std::printf ("EqDesign: bands near and past Nyquist\n");
+    using namespace st::dsp::eq;
+
+    // |analog - digital| in dB from 10 Hz to 20 kHz (or 0.45 fs), levels under -80 dB counting as -80 dB
+    auto worstError = [] (const Analog& a, const Digital& d, double fs, double* where = nullptr)
+    {
+        double worst = 0.0;
+        for (int k = 0; k < 160; ++k)
+        {
+            const double hz = 10.0 * std::pow (std::min (20000.0, 0.45 * fs) / 10.0, k / 159.0);
+            const double e = std::abs (std::max (-80.0, toDb (a.magnitude (hz))) - std::max (-80.0, toDb (std::abs (d.response (hz, fs)))));
+            if (e > worst) { worst = e; if (where != nullptr) *where = hz; }
+        }
+        return worst;
+    };
+
+    // The reported cases.
+    {
+        const double fs = 44100.0;
+        const EqBandSpec spec { EqShape::notch, 21500.0, 0.0, 30.0, 20 };
+        const auto a = designAnalog (spec);
+        const auto d = designDigital (a, fs);
+        double loudest = -300.0, loudestHz = 0.0, hz = 0.0;
+        for (int k = 0; k < 2000; ++k)
+        {
+            const double f = 10.0 + (0.5 * fs - 10.0) * k / 1999.0;
+            const double db = toDb (std::abs (d.response (f, fs)));
+            if (db > loudest) { loudest = db; loudestHz = f; }
+        }
+        const double worst = worstError (a, d, fs, &hz);
+        std::printf ("  notch 21.5 kHz, 120 dB/oct, Q 30 @44.1k: loudest %+.2f dB (at %.0f Hz), worst |analog - digital| %.2f dB (at %.0f Hz)\n",
+                     loudest, loudestHz, worst, hz);
+        check (loudest < 0.5, fmt ("notch at 21.5 kHz doesn't ring (loudest %+.2f dB at %.0f Hz)", loudest, loudestHz));
+        check (worst < 1.0, fmt ("notch at 21.5 kHz follows the analog curve (worst %.2f dB)", worst));
+    }
+    for (int order : { 2, 8, 20 })
+        for (double q : { 2.0, 12.0 })
+        {
+            const double fs = 44100.0;
+            const auto a = designAnalog (EqBandSpec { EqShape::highShelf, 30000.0, 24.0, q, order });
+            const auto d = designDigital (a, fs);
+            double hz = 0.0;
+            const double worst = worstError (a, d, fs, &hz);
+            check (worst < 3.5, fmt ("resonant high shelf at 30 kHz, order %d, Q %g @44.1k follows the analog curve (worst %.2f dB at %.0f Hz)",
+                                     order, q, worst, hz));
+        }
+    for (double fs : { 44100.0, 48000.0, 96000.0, 192000.0 })
+        for (double q : { 0.025, 0.1 })
+            for (double f : { 10.0, 20.0, 40.0 })
+            {
+                const auto a = designAnalog (EqBandSpec { EqShape::bell, f, 60.0, q, 2 });
+                const auto d = designDigital (a, fs);
+                const double dc = std::abs (toDb (std::abs (d.response (0.0, fs))) - toDb (a.magnitude (0.0)));
+                const double worst = worstError (a, d, fs);
+                check (dc < 1.5 && worst < 1.5, fmt ("+60 dB bell at %g Hz, Q %g @%g keeps DC (off by %.2f dB) and its curve (worst %.2f dB)",
+                                                     f, q, fs, dc, worst));
+            }
+
+    // A sweep from a quarter of the sample rate to 30 kHz (orders up to 48 dB/oct, Q 0.1 .. 12, up to +-24 dB; cuts
+    // analog-matched): the worst error per shape.
+    {
+        const EqShape shapes[] = { EqShape::bell, EqShape::lowShelf, EqShape::highShelf, EqShape::notch, EqShape::bandPass,
+                                   EqShape::lowCut, EqShape::highCut };
+        const char* names[] = { "bell", "lowShelf", "highShelf", "notch", "bandPass", "lowCut", "highCut" };
+        const double limits[] = { 20.0, 6.0, 6.0, 20.0, 8.0, 13.0, 13.0 };   // before: 54, 43, 43, 72, 86, 54, 53 dB
+        int designs = 0;
+        for (int si = 0; si < 7; ++si)
+        {
+            const auto shape = shapes[si];
+            double worst = 0.0;
+            std::string where;
+            for (double fs : { 44100.0, 48000.0 })
+                for (double f : { 0.25 * fs, 0.3 * fs, 0.35 * fs, 0.4 * fs, 0.44 * fs, 0.48 * fs, 24000.0, 26000.0, 28000.0, 30000.0 })
+                    for (int order : { 1, 2, 4, 8 })
+                    {
+                        if (order > 1 && ! hasSlope (shape)) break;
+                        for (double q : { 0.1, 0.7071, 2.0, 12.0 })
+                            for (double g : { -24.0, -6.0, 6.0, 24.0 })
+                            {
+                                const auto a = designAnalog (EqBandSpec { shape, f, hasGain (shape) ? g : 0.0, q, order });
+                                const auto d = designDigital (a, fs, CutStyle::matched);
+                                ++designs;
+                                double hz = 0.0;
+                                const double e = worstError (a, d, fs, &hz);
+                                if (e > worst) { worst = e; where = fmt ("%.0f Hz, order %d, Q %g, %g dB, fs %g: %.2f dB at %.0f Hz", f, order, q, hasGain (shape) ? g : 0.0, fs, e, hz); }
+                                if (! hasGain (shape)) break;
+                            }
+                    }
+            std::printf ("  %-9s from fs/4 to 30 kHz: worst |analog - digital| %.2f dB (%s)\n", names[si], worst, where.c_str());
+            check (worst < limits[si], fmt ("%s near Nyquist within %.0f dB (worst %s)", names[si], limits[si], where.c_str()));
+        }
+        std::printf ("  (%d designs)\n", designs);
+    }
+}
+
 //==============================================================================
 void testStft()
 {
@@ -1018,6 +1285,8 @@ int main()
     testCompressor();
     testOversampler();
     testEqDesign();
+    testEqStability();
+    testEqNearNyquist();
     testCutsNeat();
     testConvolver();
     testStft();
