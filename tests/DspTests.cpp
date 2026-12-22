@@ -1111,6 +1111,46 @@ void testEqNearNyquist()
                                                      f, q, fs, dc, worst));
             }
 
+    // Deep cuts from 16 to 21 kHz (their analog poles sit almost at the centre of the unit circle): close to the analog
+    // curve, and dragging one up there doesn't make the level jump.
+    for (double fs : { 44100.0, 48000.0 })
+    {
+        double worstAudible = 0.0, worstTop = 0.0, worstJump = 0.0;
+        std::string whereAudible, whereTop, whereJump;
+        for (double q : { 0.7071, 1.0, 2.0, 3.0, 4.0, 8.0, 12.0 })
+            for (double g : { -12.0, -18.0, -24.0, -30.0 })
+            {
+                std::array<double, 100> before {};
+                for (int step = 0; step <= 100; ++step)
+                {
+                    const double f = 16000.0 + 50.0 * step;
+                    const auto a = designAnalog (EqBandSpec { EqShape::bell, f, g, q, 2 });
+                    const auto d = designDigital (a, fs);
+                    for (int k = 0; k < 100; ++k)
+                    {
+                        const double hz = 200.0 * (k + 1);
+                        const double e = toDb (std::abs (d.response (hz, fs))) - toDb (a.magnitude (hz));
+                        auto& worst = hz <= 16000.0 ? worstAudible : worstTop;
+                        if (std::abs (e) > worst)
+                        {
+                            worst = std::abs (e);
+                            (hz <= 16000.0 ? whereAudible : whereTop) = fmt ("%.0f Hz, %g dB, Q %g: %+.2f dB at %.0f Hz", f, g, q, e, hz);
+                        }
+                        if (step > 0 && f <= 20000.0 && std::abs (e - before[(size_t) k]) > worstJump)
+                        {
+                            worstJump = std::abs (e - before[(size_t) k]);
+                            whereJump = fmt ("%.0f Hz, %g dB, Q %g: %.2f dB at %.0f Hz", f, g, q, worstJump, hz);
+                        }
+                        before[(size_t) k] = e;
+                    }
+                }
+            }
+        std::printf ("  deep cuts 16 .. 21 kHz @%g: up to 16 kHz %s; above %s; largest jump %s\n", fs, whereAudible.c_str(), whereTop.c_str(), whereJump.c_str());
+        check (worstAudible < 3.0, fmt ("deep cuts near 20 kHz @%g within 3 dB up to 16 kHz (worst %s)", fs, whereAudible.c_str()));
+        check (worstTop < 6.5, fmt ("deep cuts near 20 kHz @%g within 6.5 dB from 16 to 20 kHz (worst %s)", fs, whereTop.c_str()));
+        check (worstJump < 1.5, fmt ("dragging a deep cut up to 20 kHz @%g doesn't jump (largest %s)", fs, whereJump.c_str()));
+    }
+
     // A sweep from a quarter of the sample rate to 30 kHz (orders up to 48 dB/oct, Q 0.1 .. 12, up to +-24 dB; cuts
     // analog-matched): the worst error per shape.
     {

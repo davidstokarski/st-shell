@@ -261,7 +261,8 @@ namespace
         roughPole  = 1,   // a resonance at or past 0.95 Nyquist: unwarped bilinear poles
         roughZeros = 2,   // resonant zeros too close to Nyquist for the matched z-transform: least-squares zeros
         roughFit   = 4,   // the least-squares numerator clamped (a zero forced onto the unit circle or to DC)
-        roughDc    = 8    // the level at DC off
+        roughDc    = 8,   // the level at DC off
+        roughTurn  = 16   // the inverted design of a cut-type section turned down (see sound) although its poles are calm
     };
 
     /** How poles are placed: impulse invariance up to 0.95 Nyquist, the unwarped bilinear transform past it (standard), or
@@ -584,6 +585,12 @@ namespace
         placePoles (s, fs, analog, rough);
         return poleMargin (c) >= 0.5 * poleMargin (analog);
     }
+
+    /** Stable, with poles so far inside the unit circle (radius 0.9 at most) that they can't ring as a sharp resonance,
+        wherever the analog ones are. The analog poles of a deep, wide cut near Nyquist sit almost at the centre, so sound
+        turns down inverted designs that are perfectly calm (radius 0.5 .. 0.9) and follow the curve best: those are judged
+        against it instead. */
+    bool calm (const BiquadCoeffs& c) noexcept { return stable (c) && poleMargin (c) >= 0.1; }
 }
 
 namespace
@@ -645,6 +652,7 @@ namespace
             {
                 const auto c = invert (matchCore (r, fs, rough));
                 if (sound (c, s, fs)) return c;
+                if (calm (c)) rough |= roughTurn;
                 // The section the right way up, its poles straight from the analog ones: matched, or by the prewarped bilinear
                 // transform where that strays less from the analog section (the matched fit can miss DC by tens of dB when an
                 // overdamped section's lower pole lies far below the audio band).
@@ -840,9 +848,9 @@ namespace
 
     /** A section's digital design. The standard design (primarySection) is kept unless it fell back on something rough:
         poles or resonant zeros too close to Nyquist for the matched z-transform, a numerator fit that had to clamp a zero
-        onto the unit circle or to DC, or a level at DC more than 0.05 dB off. Then the near-Nyquist match (straight, and
-        inverted for cut-type sections) and the prewarped bilinear transform are tried too, and the one that follows the
-        analog section best (Judge) is kept. Only a few sections in a hundred, nearly all near Nyquist, get that far.
+        onto the unit circle or to DC, a calm inverted design turned down, or a level at DC more than 0.05 dB off. Then the
+        near-Nyquist match (straight, and inverted for cut-type sections) and the prewarped bilinear transform are tried
+        too, and the one that follows the analog section best (Judge) is kept. Only a few sections in a hundred, nearly all near Nyquist, get that far.
         standard (if given) receives the standard design. */
     BiquadCoeffs designSection (const AnalogSection& s, double fs, const BandContext* band, BiquadCoeffs* standard = nullptr) noexcept
     {
@@ -881,7 +889,7 @@ namespace
         if (reciprocal)
         {
             const auto inverted = invert (matchCore (r, fs, ignored, true));
-            consider (inverted, sound (inverted, s, fs));
+            consider (inverted, sound (inverted, s, fs) || calm (inverted));
         }
         const auto warped = bilinear (s, fs);
         consider (warped, stable (warped));
