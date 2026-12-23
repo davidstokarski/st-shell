@@ -430,7 +430,7 @@ EditorBase::EditorBase (ProcessorBase& p, int w, int h)
     setSize (juce::roundToInt ((float) designW * scale), juce::roundToInt ((float) designH * scale));
     setWantsKeyboardFocus (true);
 
-    updateOffer = std::make_unique<UpdateOffer> (p, content, headerHeight + 10);
+    updateOffer = std::make_unique<UpdateOffer> (p, content, headerHeight);
 
     juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<EditorBase> (this)]
     {

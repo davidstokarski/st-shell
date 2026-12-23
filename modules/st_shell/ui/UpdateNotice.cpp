@@ -53,7 +53,7 @@ void UpdateNotice::paintContent (juce::Graphics& g)
 }
 
 //==============================================================================
-UpdateOffer::UpdateOffer (ProcessorBase& p, juce::Component& c, int y) : proc (p), parent (c), top (y)
+UpdateOffer::UpdateOffer (ProcessorBase& p, juce::Component& c, int headerHeight) : proc (p), parent (c), top (headerHeight + gap)
 {
     // Tests and render tools make their processor themselves: no website, no popup.
     if (proc.wrapperType != juce::AudioProcessor::wrapperType_Undefined) startTimer (700);
@@ -96,7 +96,7 @@ void UpdateOffer::place()
     const auto size = UpdateNotice::getIdealSize();
     const float hidden = 1.0f - visible;
     notice->setAlpha (visible);
-    notice->setBounds ((parent.getWidth() - size.x) / 2, top - Popover::margin + juce::roundToInt (10.0f * hidden), size.x, size.y);
+    notice->setBounds (parent.getWidth() - size.x + Popover::margin - gap, top - Popover::margin + juce::roundToInt (10.0f * hidden), size.x, size.y);
 }
 
 void UpdateOffer::animate (double dt)

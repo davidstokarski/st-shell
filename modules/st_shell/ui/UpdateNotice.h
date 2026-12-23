@@ -32,14 +32,16 @@ private:
 class UpdateOffer : private juce::Timer
 {
 public:
-    /** The notice goes into `parent`, centred, `top` px from its upper edge. */
-    UpdateOffer (ProcessorBase&, juce::Component& parent, int top);
+    /** The notice goes into `parent`, at the top right below its header. */
+    UpdateOffer (ProcessorBase&, juce::Component& parent, int headerHeight);
     ~UpdateOffer() override { stopTimer(); }
 
     /** Shows the notice now, whatever the website says (snapshots). */
     void show (const juce::String& newVersion);
 
 private:
+    static constexpr int gap = 10;   // to the header and the right edge
+
     ProcessorBase& proc;
     juce::Component& parent;
     const int top;
