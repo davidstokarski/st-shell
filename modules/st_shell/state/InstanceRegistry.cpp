@@ -9,6 +9,15 @@ namespace
         return mm != nullptr && mm->isThisTheMessageThread();
     }
 
+    /** One call that waits for this binary's message thread. (Outside the template: MSVC can't use a local enum in its lambda.) */
+    struct PendingCall
+    {
+        enum State { waiting, started, givenUp };
+        std::atomic<int> state { (int) waiting };
+        juce::WaitableEvent done;
+        bool moveOn (State to) { int expected = waiting; return state.compare_exchange_strong (expected, (int) to); }
+    };
+
     /** Runs `fn` on this binary's message thread and waits for it. False if that thread didn't get to it (`fn` then never
         runs): two plug-ins asking each other at the same moment must not wait forever.
 
@@ -21,20 +30,16 @@ namespace
         if (mm == nullptr) return false;
         if (mm->currentThreadHasLockedMessageManager()) { fn(); return true; }
 
-        enum { waiting, started, givenUp };
-        struct Call { std::atomic<int> state { waiting }; juce::WaitableEvent done; };
-        auto call = std::make_shared<Call>();
+        auto call = std::make_shared<PendingCall>();
         const bool posted = juce::MessageManager::callAsync ([call, &fn]   // (fn is only touched while we still wait for it)
         {
-            int expected = waiting;
-            if (! call->state.compare_exchange_strong (expected, started)) return;
+            if (! call->moveOn (PendingCall::started)) return;
             fn();
             call->done.signal();
         });
         if (! posted) return false;
         if (call->done.wait (250.0)) return true;
-        int expected = waiting;
-        if (call->state.compare_exchange_strong (expected, givenUp)) return false;
+        if (call->moveOn (PendingCall::givenUp)) return false;
         call->done.wait (-1.0);
         return true;
     }
