@@ -149,10 +149,14 @@ ART="$BUILD/${TARGET}_artefacts/Release"
 VST3="$ART/VST3/$PRODUCT.vst3"
 SO="$VST3/Contents/x86_64-linux/$PRODUCT.so"
 APP="$ART/Standalone/$PRODUCT"
-"$(llvm llvm-strip)" --strip-unneeded "$SO" "$APP"    # first: what is tested is what ships
+shopt -s nullglob
+HELPERS=("$VST3/Contents/Helpers/"* "$ART/Standalone/Helpers/"*)    # ST Split's scanner
+shopt -u nullglob
+"$(llvm llvm-strip)" --strip-unneeded "$SO" "$APP" ${HELPERS[@]+"${HELPERS[@]}"}    # first: what is tested is what ships
 
 checkNeeds "$SO" "the VST3"
 checkNeeds "$APP" "the standalone program"
+if [[ ${#HELPERS[@]} -gt 0 ]]; then checkNeeds "${HELPERS[0]}" "$(basename "${HELPERS[0]}")"; fi
 symbols="$(nm -D --defined-only "$SO" | awk '{ print $3 }' | sort | tr '\n' ' ')"
 [[ "$symbols" == "GetPluginFactory ModuleEntry ModuleExit " ]]; note $? "the VST3 exports only its entry points"
 [[ "$symbols" == "GetPluginFactory ModuleEntry ModuleExit " ]] || echo "exports: ${symbols:0:2000}"

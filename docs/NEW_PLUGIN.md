@@ -18,6 +18,7 @@
    (all settings, odd block sizes, state round trip, CPU) and `--snapshot <dir>` rendering every important UI state.
 8. **Verify** (QUALITY.md): tests pass, `auval -v aufx <code> StAu` passes, snapshots inspected.
 9. **Windows**: copy `st-sat/.github/workflows/windows.yml`, change the folder and test names (WINDOWS.md).
+   **Linux**: the same with `linux.yml` (LINUX.md).
 10. **README** with screenshot (`docs/screenshot.png`) and the download link (RELEASING.md), and a short `CLAUDE.md`
    pointing back to these docs.
 11. If you built something reusable, move it into the shell and document it in COMPONENTS.md.

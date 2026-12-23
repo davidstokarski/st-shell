@@ -87,7 +87,7 @@ filter / EQ displays.
 
 Every ST plug-in is its own binary (own JUCE, own shell), so cross-plug-in features go through one process-wide,
 plain-C registry (`st::shared::Registry`, found by name through the Objective-C runtime, on Windows through a named
-section; layout frozen, versioned).
+section, on Linux through a memfd; layout frozen, versioned).
 `InstanceRegistry::get()` is this binary's view of it: `getAllInstances()` lists every ST instance in the process
 (kind, number, host track name / colour, `local` ProcessorBase* for this binary's own), `getInstances()` only this
 binary's. ProcessorBase registers itself; call `unregisterInstance()` first thing in your processor's destructor.
@@ -109,7 +109,7 @@ the registry): pin a track in any plug-in's multiview and it's pinned in all of 
 track without that kind isn't shown (it stays pinned for the others) and "Unpin All" unpins only the rows shown.
 Pins live in memory, not in the session. Open it from `HeaderBar::setMultiViewCallback` (ST Sat)
 or your own button (ST EQ's bottom bar). Tested across binaries in ST EQ's tests (they load the ST Sat AU) and in
-`tests/Vst3HostTests.cpp` (any set of built VST3s, also on Windows).
+`tests/Vst3HostTests.cpp` (any set of built VST3s, also on Windows and Linux).
 
 ## Brand — `core/Brand.h`
 

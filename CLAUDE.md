@@ -1,6 +1,6 @@
 # ST Shell — guide for agents
 
-This repo is the shared foundation for every **ST** audio plugin (JUCE 9, C++20, VST3 + AU on macOS, VST3 on Windows).
+This repo is the shared foundation for every **ST** audio plugin (JUCE 9, C++20, VST3 + AU on macOS, VST3 on Windows and Linux).
 It holds the DSP building blocks, state/preset plumbing, modulation system and — most importantly — the
 **design language**. Every plugin in the family must look and feel like it was made by the same team.
 
@@ -21,6 +21,7 @@ After changing the shell, rebuild and test both plugins.
 | [docs/EXAMPLES.md](docs/EXAMPLES.md) | Where each pattern lives in ST Sat, file by file. |
 | [docs/RELEASING.md](docs/RELEASING.md) | Building universal binaries and publishing the download zip. |
 | [docs/WINDOWS.md](docs/WINDOWS.md) | Windows builds and tests (on GitHub, no PC needed), trying them by hand, platform rules for code. |
+| [docs/LINUX.md](docs/LINUX.md) | The same for Linux, and what is different there (message threads). |
 
 `examples/MinimalPlugin` is the smallest complete plugin using the shell — copy it to start.
 
@@ -61,7 +62,7 @@ Command Line Tools are enough (no Xcode needed). `auval -v aufx <PluginCode> StA
 ## Layout of this repo
 
 ```
-cmake/STShell.cmake        st_add_plugin(): one call creates VST3 + AU (+ Standalone) targets (no AU on Windows)
+cmake/STShell.cmake        st_add_plugin(): one call creates VST3 + AU (+ Standalone) targets (AU on macOS only)
 modules/st_shell/          the JUCE module (namespace st)
   core/  dsp/  mod/  state/  theme/  ui/      (included in that order — lower layers never include higher ones)
   st_shell_menus.mm        native NSMenu bridge (st::showMenu); st_shell_menus.cpp off macOS

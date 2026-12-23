@@ -16,7 +16,7 @@ before it:
 
 Each layer has an aggregator (`st_core.h/.cpp`, ...). Only the module's top-level `st_shell*.cpp/.mm` files are
 compiled, so **register new files in the aggregator** or they won't build. On Apple, `st_shell_menus.mm` replaces
-`st_shell_menus.cpp` and `st_shell_registry.mm` replaces `st_shell_registry.cpp` (the Windows side: [WINDOWS.md](WINDOWS.md)).
+`st_shell_menus.cpp` and `st_shell_registry.mm` replaces `st_shell_registry.cpp` (the other systems: [WINDOWS.md](WINDOWS.md), [LINUX.md](LINUX.md)).
 
 ## Processor pattern (`st::ProcessorBase`)
 

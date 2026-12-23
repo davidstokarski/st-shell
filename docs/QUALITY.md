@@ -11,8 +11,9 @@
 - No allocation/locks on the audio thread (review the diff with that question in mind).
 - Latency reported to the host equals the engine's latency for every mode.
 
-## Windows
-- The repo's "Windows" workflow is green for the branch, and its `test-results` pictures look right (WINDOWS.md).
+## Windows and Linux
+- The repo's "Windows" and "Linux" workflows are green for the branch, and their `test-results` pictures look right
+  (WINDOWS.md, LINUX.md).
 - Code that differs per platform (menus, files, processes, native windows) was exercised there, not only on macOS.
 
 ## Visual

@@ -40,6 +40,11 @@ commit, and uploads `<Slug>-<version>-Windows.zip` and the stable `<Slug>-Window
 --bundle` adds the public plug-ins in one Windows zip to st-shell's latest bundle release; run it after the plug-ins'
 own. The website offers both systems for every plug-in, so a release isn't finished until it has both zips.
 
+## Linux
+
+The same with `scripts/release-linux.sh` ([LINUX.md](LINUX.md)): `<Slug>-<version>-Linux.tar.gz` and the stable
+`<Slug>-Linux.tar.gz`, `--ref` and `--bundle` as above.
+
 ## Notes
 
 - Builds are ad-hoc signed, not notarised: users may need
