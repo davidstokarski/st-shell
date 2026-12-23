@@ -20,6 +20,7 @@ macOS, then runs:
 | the standalone program starts | missing files or libraries |
 
 A program that crashes is run again in the debugger; its stack is in the log and in `test-results` (`<name> crash.log`).
+pluginval runs in the debugger from the start, so its stack is in `pluginval.log`.
 
 Each run has two downloads: `linux-vst3` (the archive for users) and `test-results` (logs and pictures: **look at them**
 after a UI change, as on macOS). The "Linux family" workflow in this repo hosts all plug-ins in one process.
