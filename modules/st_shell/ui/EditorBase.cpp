@@ -10,8 +10,8 @@ TextPrompt::TextPrompt (const juce::String& t, const juce::String& initial, cons
     addAndMakeVisible (ok);
     addAndMakeVisible (cancel);
 
+    editor.setFont (fonts::medium (14.0f));   // first: it only counts for text that comes after it
     editor.setText (initial, false);
-    editor.setFont (fonts::medium (14.0f));
     editor.setIndents (10, 0);
     editor.setJustification (juce::Justification::centredLeft);
     editor.setSelectAllWhenFocused (true);
