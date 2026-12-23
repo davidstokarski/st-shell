@@ -40,7 +40,7 @@ if [[ $PACKAGES -eq 1 ]]; then
         "clang$llvm" "lld$llvm" "llvm$llvm" g++ cmake ninja-build pkg-config git ca-certificates curl unzip python3-pip \
         libasound2-dev libfreetype-dev libfontconfig1-dev fonts-dejavu-core \
         libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxi-dev libxinerama-dev libxrandr-dev libxrender-dev \
-        libgl-dev libegl-dev libxtst-dev xvfb openbox
+        libgl-dev libegl-dev libxtst-dev xvfb openbox gdb
     cmakeVersion="$(cmake --version | sed -n 's/^cmake version //p')"
     if [[ "$(printf '%s\n' 3.24 "$cmakeVersion" | sort -V | head -1)" != 3.24 ]]; then pip3 install -q "cmake==3.31.*"; fi
     exit 0
@@ -62,8 +62,38 @@ run() { # name, minutes, program, arguments...
     case $status in
         0) note 0 "$name" ;;
         124|137) note 1 "$name (stopped after $minutes minutes)" ;;
-        *) note 1 "$name (exit code $status)"; grep -E "FAIL|rror" "$log" | head -40 | sed 's/^/    /' ;;
+        *) note 1 "$name (exit code $status)"; grep -E "FAIL|rror" "$log" | head -40 | sed 's/^/    /'
+           if [[ $status -gt 128 ]]; then showCrash "$name" "$minutes" "$program" "$@"; fi ;;
     esac
+}
+
+# After a crash: runs the program again in the debugger (it may take more than one try) and shows where every thread was.
+showCrash() { # name, minutes, program, arguments...
+    local name="$1" minutes="$2" program="$3" seed log="$RESULTS/$1 crash.log"
+    shift 3
+    command -v gdb > /dev/null || { echo "gdb is not installed: no stack trace"; return; }
+    seed="$(sed -n 's/^Random seed: //p' "$RESULTS/$name.log" | head -1)"    # pluginval: the same random values again
+    if [[ -n "$seed" ]]; then set -- --random-seed "$seed" "$@"; fi
+    for _ in 1 2 3; do
+        timeout --kill-after=10 "${minutes}m" gdb -q -batch -iex "set debug-file-directory $BUILD/symbols:/usr/lib/debug" \
+            -ex "set print thread-events off" -ex run -ex "bt 60" -ex "thread apply all bt 30" --args "$program" "$@" > "$log" 2>&1
+        if grep -q "received signal" "$log"; then
+            echo "::group::$name: where it crashed"; sed -n '/received signal/,$p' "$log" | cut -c1-500 | head -400; echo "::endgroup::"
+            return
+        fi
+    done
+    echo "$name did not crash again in the debugger"
+}
+
+# Takes the names and line numbers out of what ships, and keeps them for showCrash (found by the binary's build id).
+stripBinary() { # file
+    local id
+    id="$(readelf -n "$1" | sed -n 's/.*Build ID: //p')"
+    if [[ -n "$id" ]]; then
+        mkdir -p "$BUILD/symbols/.build-id/${id:0:2}"
+        "$(llvm llvm-objcopy)" --only-keep-debug "$1" "$BUILD/symbols/.build-id/${id:0:2}/${id:2}.debug"
+    fi
+    "$(llvm llvm-strip)" --strip-unneeded "$1"
 }
 
 artefact() { # target -> its program
@@ -73,11 +103,12 @@ artefact() { # target -> its program
 llvm() { command -v "$1-15" || command -v "$1" || die "$1 is not installed (scripts/build-linux.sh --install-packages)"; }
 
 configure() { # source folder, more options...
-    local source="$1"; shift
+    local source="$1" link="-fuse-ld=lld -Wl,--build-id"; shift
     cmake -S "$source" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_C_COMPILER="$(llvm clang)" -DCMAKE_CXX_COMPILER="$(llvm clang++)" \
         -DCMAKE_AR="$(llvm llvm-ar)" -DCMAKE_RANLIB="$(llvm llvm-ranlib)" \
-        -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld \
+        -DCMAKE_C_FLAGS=-gline-tables-only -DCMAKE_CXX_FLAGS=-gline-tables-only \
+        "-DCMAKE_EXE_LINKER_FLAGS=$link" "-DCMAKE_MODULE_LINKER_FLAGS=$link" "-DCMAKE_SHARED_LINKER_FLAGS=$link" \
         "$@" || die "CMake failed"
 }
 
@@ -152,7 +183,7 @@ APP="$ART/Standalone/$PRODUCT"
 shopt -s nullglob
 HELPERS=("$VST3/Contents/Helpers/"* "$ART/Standalone/Helpers/"*)    # ST Split's scanner
 shopt -u nullglob
-"$(llvm llvm-strip)" --strip-unneeded "$SO" "$APP" ${HELPERS[@]+"${HELPERS[@]}"}    # first: what is tested is what ships
+for f in "$SO" "$APP" ${HELPERS[@]+"${HELPERS[@]}"}; do stripBinary "$f"; done    # first: what is tested is what ships
 
 checkNeeds "$SO" "the VST3"
 checkNeeds "$APP" "the standalone program"

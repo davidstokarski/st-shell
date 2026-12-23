@@ -1,3 +1,7 @@
+#if JUCE_LINUX
+ #include <sys/stat.h>
+#endif
+
 namespace st::userSettings
 {
 
@@ -33,13 +37,25 @@ namespace
     struct Watcher : private juce::Timer
     {
         juce::ListenerList<Listener> listeners;
-        juce::Time seen = modified();
+        int64_t seen = modified();
         bool notifying = false;
 
         Watcher() { startTimer (500); }
         ~Watcher() override { stopTimer(); }
 
-        static juce::Time modified() { return file().getFile().getLastModificationTime(); }
+        /** When the file was last written, as finely as the system knows it. (JUCE has whole seconds on Linux: a change in
+            the second of our own last write would go unseen.) */
+        static int64_t modified()
+        {
+            const auto f = file().getFile();
+           #if JUCE_LINUX
+            struct ::stat info;
+            if (::stat (f.getFullPathName().toRawUTF8(), &info) != 0) return 0;
+            return (int64_t) info.st_mtim.tv_sec * 1000000000 + (int64_t) info.st_mtim.tv_nsec;
+           #else
+            return f.getLastModificationTime().toMilliseconds();
+           #endif
+        }
 
         void notify()
         {
