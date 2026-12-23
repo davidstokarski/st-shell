@@ -38,12 +38,15 @@ commit, and uploads `<Slug>-<version>-Windows.zip` and the stable `<Slug>-Window
 
 `--ref main` takes the newest commit of `main` instead (its version must still be the release's). `release-windows.sh
 --bundle` adds the public plug-ins in one Windows zip to st-shell's latest bundle release; run it after the plug-ins'
-own. The website offers both systems for every plug-in, so a release isn't finished until it has both zips.
+own.
 
 ## Linux
 
 The same with `scripts/release-linux.sh` ([LINUX.md](LINUX.md)): `<Slug>-<version>-Linux.tar.gz` and the stable
 `<Slug>-Linux.tar.gz`, `--ref` and `--bundle` as above.
+
+The website offers macOS, Windows and Linux for every plug-in, so a release isn't finished until it has all three. Make it a
+draft, add the files, then publish: its links point at the latest release.
 
 ## Notes
 
