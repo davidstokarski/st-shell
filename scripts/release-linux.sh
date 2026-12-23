@@ -45,7 +45,7 @@ done
 if [[ $BUNDLE -eq 1 ]]; then
     root="$(cd "$(dirname "$0")/.." && pwd)"
     tag="$(gh release view -R "$OWNER/st-shell" --json tagName --jq .tagName)"
-    "$root/scripts/get-linux-builds.sh" --only "$PUBLIC"
+    "$root/scripts/get-linux-builds.sh" --released --only "$PUBLIC"
     stable="$root/dist/ST-Plugins-Linux.tar.gz"
     n="$(tar -tzf "$stable" | grep -c '\.vst3/$')"
     [[ "$n" == "$(wc -w <<< "$PUBLIC" | tr -d ' ')" ]] || { echo "bundle has $n plug-ins, expected: $PUBLIC" >&2; exit 1; }

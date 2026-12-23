@@ -3,6 +3,7 @@
 #
 #   scripts/get-windows-builds.sh                   # newest passing build of main
 #   scripts/get-windows-builds.sh --branch <name>   # ... of a branch (plug-ins without it use main)
+#   scripts/get-windows-builds.sh --released        # the files of each plug-in's latest release instead (what the bundle uses)
 #   scripts/get-windows-builds.sh --only "st-sat st-eq"
 #
 # Result: dist/ST Plugins Windows/ (Install.cmd, the .vst3s, the standalone programs) and the same as a .zip.
@@ -12,11 +13,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OWNER="${ST_GITHUB_OWNER:-davidstokarski}"
 PLUGINS="st-eq st-sat st-dc st-comp st-split st-sample st-master st-mb st-vox st-dn st-ag"
-BRANCH=main
+BRANCH=main; RELEASED=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --branch) BRANCH="$2"; shift 2 ;;
         --only) PLUGINS="$2"; shift 2 ;;
+        --released) RELEASED=1; shift ;;
         *) echo "unknown option $1" >&2; exit 1 ;;
     esac
 done
@@ -35,10 +37,14 @@ newest() { # repo branch -> id of the newest passing run
 
 fetch() { # one plug-in, in its own folder
     local p="$1" id
-    id="$(newest "$p" "$BRANCH")"
-    [[ -z "$id" && "$BRANCH" != main ]] && id="$(newest "$p" main)"
-    if [[ -z "$id" ]]; then echo "$p: no passing Windows build" > "$TMP/$p.missing"; return; fi
-    gh run download "$id" -R "$OWNER/$p" -n windows-vst3 -D "$TMP/$p"
+    if [[ $RELEASED -eq 1 ]]; then
+        gh release download -R "$OWNER/$p" -p "*[0-9]-Windows.zip" -D "$TMP/$p" || { echo "$p: no Windows file on its latest release" > "$TMP/$p.missing"; return; }
+    else
+        id="$(newest "$p" "$BRANCH")"
+        [[ -z "$id" && "$BRANCH" != main ]] && id="$(newest "$p" main)"
+        if [[ -z "$id" ]]; then echo "$p: no passing Windows build" > "$TMP/$p.missing"; return; fi
+        gh run download "$id" -R "$OWNER/$p" -n windows-vst3 -D "$TMP/$p"
+    fi
     (cd "$TMP/$p" && for z in *.zip; do ditto -x -k "$z" .; done)
 }
 for p in $PLUGINS; do fetch "$p" & done

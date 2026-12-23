@@ -45,7 +45,7 @@ done
 if [[ $BUNDLE -eq 1 ]]; then
     root="$(cd "$(dirname "$0")/.." && pwd)"
     tag="$(gh release view -R "$OWNER/st-shell" --json tagName --jq .tagName)"
-    "$root/scripts/get-windows-builds.sh" --only "$PUBLIC"
+    "$root/scripts/get-windows-builds.sh" --released --only "$PUBLIC"
     n="$(ls -d "$root/dist/ST Plugins Windows/"*.vst3 | wc -l | tr -d ' ')"
     [[ "$n" == "$(wc -w <<< "$PUBLIC" | tr -d ' ')" ]] || { echo "bundle has $n plug-ins, expected: $PUBLIC" >&2; exit 1; }
     stable="$root/dist/ST-Plugins-Windows.zip"
