@@ -50,10 +50,14 @@ onto ST Sample from the file manager, and a Wayland desktop (the plug-ins are X1
   plug-in a message thread of its own until the host hands over its event loop, usually when the window opens. So two ST
   plug-ins in one process can be on different threads: whatever one asks of another goes through `callOnMessageThread` in
   `state/InstanceRegistry.cpp`, never directly.
+- A host may hand over its event loop only together with a window. JUCE doesn't start its own message thread again when that
+  window closes, so in such a host timers and async calls rest until a window is open. Audio must never wait for them.
 - The process-wide registry hangs on a memfd (`st_shell_registry.cpp`): a small file in memory that every plug-in finds
   through `/proc/self/fd`.
-- Link `st::st_portable` into everything that ships (`st_add_plugin` does): the C++ runtime goes into the binary, nothing
-  but the VST3 entry points comes out of it, and a missing symbol fails the build.
+- Link `st::st_portable` into everything that ships (`st_add_plugin` does): the C++ runtime goes into the binary and a
+  missing symbol fails the build. `cmake/vst3-exports.map` is the list of what a VST3 shows to the outside: its entry points.
+- The compiler is clang 15, the newest one Ubuntu 22.04 has. A lambda can't capture a structured binding there
+  (`auto [a, b]`): use the pair itself, or plain variables.
 - `st::showMenu` is JUCE's menu in the ST look, as on Windows. `st::platform::` has the key names.
 - Presets: `~/.config/Stokarski Studios/<Product>`. Settings: `~/.config/Stokarski Studios/settings.settings`.
 - `ST_COPY_AFTER_BUILD` installs to `~/.vst3`.
