@@ -120,4 +120,10 @@ function(st_add_plugin target)
             juce::juce_recommended_config_flags
             juce::juce_recommended_lto_flags
             juce::juce_recommended_warning_flags)
+
+    # Linux: only the VST3 entry points are visible from outside. The C++ library's own symbols would be too, and those
+    # are the same in every plug-in a DAW loads.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_options(${target}_VST3 PRIVATE "LINKER:--version-script=${ST_SHELL_ROOT}/cmake/vst3-exports.map")
+    endif()
 endfunction()
