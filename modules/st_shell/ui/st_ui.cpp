@@ -13,4 +13,5 @@
 #include "ModulationTrails.cpp"
 
 #include "Popover.cpp"
+#include "UpdateNotice.cpp"
 #include "MultiView.cpp"

@@ -20,4 +20,5 @@
 #include "NativeMenu.h"
 
 #include "Popover.h"
+#include "UpdateNotice.h"
 #include "MultiView.h"

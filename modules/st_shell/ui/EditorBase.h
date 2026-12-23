@@ -84,6 +84,8 @@ private:
 };
 
 //==============================================================================
+class UpdateOffer;
+
 /** Resizable, uniformly-scaled editor. Design your UI at a fixed size; the shell scales it. */
 class EditorBase : public juce::AudioProcessorEditor, public juce::DragAndDropContainer
 {
@@ -140,9 +142,12 @@ public:
     /** Tooltips on / off for this editor (the settings menu saves the choice for every ST plug-in). */
     void setTooltipsEnabled (bool);
     bool areTooltipsEnabled() const noexcept { return tooltips != nullptr; }
+    /** Shows the update popup now (snapshots). It comes by itself when a newer version is out (st::UpdateOffer). */
+    void showUpdateNotice (const juce::String& newVersion);
 private:
     juce::Image grain, backdrop;
     float backdropScale = 0.0f;
+    std::unique_ptr<UpdateOffer> updateOffer;
 };
 
 } // namespace st

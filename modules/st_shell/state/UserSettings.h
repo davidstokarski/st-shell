@@ -12,9 +12,16 @@ namespace userSettings
     void setBool (const juce::String& key, bool value);
     int getInt (const juce::String& key, int defaultValue);
     void setInt (const juce::String& key, int value);
+    juce::String getString (const juce::String& key, const juce::String& defaultValue);
+    void setString (const juce::String& key, const juce::String& value);
 
     inline const juce::String showTooltips = "showTooltips";
     inline const juce::String capFrameRate = "capFrameRate";
+    // UpdateCheck: on / off, the website's last answer, and when it was asked / the popup shown (minutes since 1970)
+    inline const juce::String checkForUpdates = "checkForUpdates";
+    inline const juce::String latestVersions = "latestVersions";
+    inline const juce::String updatesCheckedAt = "updatesCheckedAt";
+    inline const juce::String updateOfferedAt = "updateOfferedAt";
 
     /** "Cap frame rate" (settings menu, shared by every ST plug-in): false (default) = animations and displays
         redraw at the display's own refresh rate (60 / 120 / 144 Hz ...); true = at most ~60 fps, to save power on

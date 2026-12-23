@@ -25,6 +25,9 @@ public:
     MeterSource inputMeter, outputMeter;
     AnalyzerSource preAnalyzer, postAnalyzer;
 
+    /** Looks for newer releases when a window opens (the shell's job; shared by every instance of this plug-in). */
+    juce::SharedResourcePointer<UpdateCheck> updateCheck;
+
     /** Session-only UI state (editor scale, selected tab...). Message thread only. Not part of presets. */
     juce::ValueTree uiState { "UI" };
 

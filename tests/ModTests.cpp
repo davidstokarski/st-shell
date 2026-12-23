@@ -824,6 +824,47 @@ void testStrip()
     }
 }
 
+//==============================================================================
+void testUpdateCheck()
+{
+    std::printf ("\nUpdate check\n");
+    using U = st::UpdateCheck;
+    check (U::isNewer ("0.3.0", "0.2.9") && U::isNewer ("0.10.0", "0.9.2") && U::isNewer ("1.0", "0.9.9") && U::isNewer ("0.2.0.1", "0.2.0"), "newer versions");
+    check (! U::isNewer ("0.2.0", "0.2.0") && ! U::isNewer ("0.2", "0.2.0") && ! U::isNewer ("0.1.9", "0.2.0"), "same and older versions");
+    check (! U::isNewer ("", "0.2.0") && ! U::isNewer ("9.x", "0.2.0") && ! U::isNewer ("0.3.0", "") && ! U::isNewer (".9", "0.2.0"), "not versions");
+
+    const juce::String json (R"({"plugins":{"st-eq":{"name":"ST EQ","version":"0.2.1"},"st-dc":{"name":"ST DC","version":"<b>9</b>"}}})");
+    check (U::findVersion (json, "ST EQ") == "0.2.1", "version found by product name");
+    check (U::findVersion (json, "ST Guitar").isEmpty() && U::findVersion (json, "ST DC").isEmpty(), "unknown plug-in, bad version");
+    check (U::findVersion ("<html>Sign in to the Wi-Fi</html>", "ST EQ").isEmpty() && U::findVersion ("[1]", "ST EQ").isEmpty()
+           && U::findVersion ({}, "ST EQ").isEmpty(), "answers that aren't ours");
+
+    check (U::hasPassed (0, 100, 60) && U::hasPassed (40, 100, 60) && ! U::hasPassed (41, 100, 60) && U::hasPassed (200, 100, 60), "time between checks");
+
+    // a click anywhere on the popup or on Update opens the page, Later and x only close it
+    st::UpdateNotice notice ("ST EQ", "0.3.0", "0.2.1");
+    const auto size = st::UpdateNotice::getIdealSize();
+    notice.setSize (size.x, size.y);
+    int updates = 0, closes = 0;
+    notice.onUpdate = [&] { ++updates; };
+    notice.onClose = [&] { ++closes; };
+    int buttons = 0;
+    for (auto* c : notice.getChildren())
+        if (auto* b = dynamic_cast<juce::Button*> (c))
+        {
+            const int before = updates;
+            b->onClick();
+            ++buttons;
+            check ((updates > before) == (b->getButtonText() == "Update"), "button \"" + b->getButtonText().toStdString() + "\"");
+        }
+    check (buttons == 3 && updates == 1 && closes == 3, "every button closes the popup");
+    const auto middle = notice.getLocalBounds().getCentre().toFloat();
+    const auto now = juce::Time::getCurrentTime();
+    notice.mouseUp (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), middle, juce::ModifierKeys::leftButtonModifier,
+                                      0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &notice, &notice, now, middle, now, 1, false));
+    check (updates == 2 && closes == 4, "a click on the popup itself");
+}
+
 } // namespace
 
 int main()
@@ -839,6 +880,7 @@ int main()
         testUi();
         testGestures();
         testStrip();
+        testUpdateCheck();
     }
 
     std::printf ("\n%d checks, %d failures\n", gChecks, gFailures);

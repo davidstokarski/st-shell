@@ -378,6 +378,8 @@ void HeaderBar::showSettingsMenu()
     });
     const bool capped = userSettings::isFrameRateCapped();
     menu.addItem ("Cap Frame Rate (60 fps)", true, capped, [capped] { userSettings::setFrameRateCapped (! capped); });
+    const bool updates = UpdateCheck::isEnabled();
+    menu.addItem ("Check for Updates", true, updates, [updates] { UpdateCheck::setEnabled (! updates); });
 
     if (extendSettingsMenu)
     {
@@ -428,6 +430,8 @@ EditorBase::EditorBase (ProcessorBase& p, int w, int h)
     setSize (juce::roundToInt ((float) designW * scale), juce::roundToInt ((float) designH * scale));
     setWantsKeyboardFocus (true);
 
+    updateOffer = std::make_unique<UpdateOffer> (p, content, headerHeight + 10);
+
     juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<EditorBase> (this)]
     {
         if (safe != nullptr && ! safe->layoutReady) safe->relayout();
@@ -451,10 +455,13 @@ void EditorBase::setTooltipsEnabled (bool on)
 
 EditorBase::~EditorBase()
 {
+    updateOffer.reset();
     if (tooltips != nullptr) tooltips->setLookAndFeel (nullptr);
     content.setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
 }
+
+void EditorBase::showUpdateNotice (const juce::String& newVersion) { updateOffer->show (newVersion); }
 
 void EditorBase::setScale (float s)
 {

@@ -66,4 +66,5 @@ onto ST Sample from the file manager, and a Wayland desktop (the plug-ins are X1
 - `st::showMenu` is JUCE's menu in the ST look, as on Windows. `st::platform::` has the key names.
 - Presets: `~/.config/Stokarski Studios/<Product>`. Settings: `~/.config/Stokarski Studios/settings.settings`.
 - `ST_COPY_AFTER_BUILD` installs to `~/.vst3`.
+- JUCE has no https here without libcurl, so the update check (`state/UpdateCheck.cpp`) runs `curl` or `wget` as a program.
 - There is no graphics card involved in drawing: JUCE draws on the processor.

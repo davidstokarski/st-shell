@@ -1,4 +1,5 @@
 #include "PresetManager.cpp"
 #include "UserSettings.cpp"
+#include "UpdateCheck.cpp"
 #include "InstanceRegistry.cpp"
 #include "ProcessorBase.cpp"

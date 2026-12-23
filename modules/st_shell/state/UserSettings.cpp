@@ -146,6 +146,22 @@ void setInt (const juce::String& key, int value)
     changedHere();
 }
 
+juce::String getString (const juce::String& key, const juce::String& defaultValue)
+{
+    auto& f = file();
+    f.reload();
+    return f.getValue (key, defaultValue);
+}
+
+void setString (const juce::String& key, const juce::String& value)
+{
+    auto& f = file();
+    f.reload();
+    f.setValue (key, value);
+    f.saveIfNeeded();
+    changedHere();
+}
+
 static std::atomic<int>& frameCapCache() { static std::atomic<int> v { -1 }; return v; }
 
 bool isFrameRateCapped() noexcept

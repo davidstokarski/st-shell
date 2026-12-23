@@ -132,8 +132,20 @@ plugin (or `examples/MinimalPlugin`) so it's compiled and seen.
 
 ## Per-user settings — `state/UserSettings.h`
 
-`userSettings::getBool / setBool / getInt / setInt (key, ...)`: preferences of the person, shared by every instance and
+`userSettings::getBool / setBool / getInt / setInt / getString / setString (key, ...)`: preferences of the person, shared by every instance and
 never part of a session or preset (tooltips, frame rate cap, ST EQ's frequency scale view). `userSettings::addListener`
 (a `Listener` with `userSettingsChanged()`, message thread) lets open editors follow a change at once: listeners hear
 straight away when any instance of the same plug-in changes a setting, and within about half a second when another ST
 plug-in or another process changes the file (it is watched while anyone listens).
+
+## Update popup — `state/UpdateCheck.h`, `ui/UpdateNotice.h`
+
+Every `EditorBase` has it; a plug-in does nothing. When a window is on screen, `UpdateOffer` lets `UpdateCheck` ask the website
+(`https://www.stokarskistudios.com/api/versions`, at most every 6 hours for all ST plug-ins together, in the background) and shows
+`UpdateNotice` if the plug-in is older. A click opens `https://www.stokarskistudios.com/download` in the browser. After one popup no
+ST plug-in shows another for 24 hours. "Check for Updates" in the settings menu switches it off.
+
+- The plug-in is found by its product name: "ST EQ" is `st-eq` on the website. One the website doesn't list never sees the popup.
+- Tests and render tools never ask the website (their processor has no wrapper type). `EditorBase::showUpdateNotice ("9.9.9")`
+  shows the popup for a snapshot (ST Sat: `30_update_popup`).
+- To see it for real, build with a lower `VERSION` and remove `updatesCheckedAt` / `updateOfferedAt` from `settings.settings`.

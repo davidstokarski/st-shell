@@ -56,6 +56,13 @@ draft, add the files, then publish: its links point at the latest release.
 - Run the plugin's tests and `auval` before releasing.
 - `dist/` and `build-release/` are git-ignored.
 
+## Telling users: the last step
+
+Installed plug-ins read their newest version from the website (`/api/versions`, made from `version` in its
+`src/lib/plugins.ts`) and show an update popup that leads to "Download all" ([COMPONENTS.md](COMPONENTS.md)). So change the
+versions there **last**, when the release and the bundle with it are out for all three systems. The `version` must equal the
+plug-in's `project(... VERSION)`: a higher one would offer the update forever.
+
 ## The all-plug-ins bundle
 
 `scripts/release-bundle.sh` (in st-shell) downloads every plug-in's latest release zip, puts all the bundles in one
@@ -65,4 +72,5 @@ bundle on the same day set `ST_BUNDLE_DATE=<date>-2`, or the first one's files a
 "Download all" button links to the stable
 `https://github.com/davidstokarski/st-shell/releases/latest/download/ST-Plugins-macOS.zip`, and each plug-in's button to
 `https://github.com/davidstokarski/<repo>/releases/latest/download/<Slug>-macOS.zip` (through its `/api/download/<slug>`
-route, which counts the download), so a release shows up on the site without touching it.
+route, which counts the download), so a release shows up on the site without touching it (its version number and the update popup
+excepted, see above).
