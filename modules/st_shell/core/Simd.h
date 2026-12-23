@@ -155,6 +155,8 @@ inline Float4 squareRoot (Float4 a) noexcept
 inline Float4 swapPairs (Float4 a) noexcept               { return Float4 { a[1], a[0], a[3], a[2] }; }
 /** { a2 a3 a0 a1 } */
 inline Float4 swapHalves (Float4 a) noexcept              { return Float4 { a[2], a[3], a[0], a[1] }; }
+/** The four values that end one before the end of `a, b`: the last of a, then the first three of b. */
+inline Float4 oneBack (Float4 a, Float4 b) noexcept       { return Float4 { a[3], b[0], b[1], b[2] }; }
 /** { a0 a1 b0 b1 }: the first pair of each. */
 inline Float4 firstPairs (Float4 a, Float4 b) noexcept    { return Float4 { a[0], a[1], b[0], b[1] }; }
 /** { a0 a1 b2 b3 } */
@@ -278,6 +280,7 @@ inline Float4 ifLarger (Float4 a, Float4 b, Float4 x, Float4 y) noexcept
 inline Float4 squareRoot (Float4 a) noexcept              { return _mm_sqrt_ps (a.v); }
 inline Float4 swapPairs (Float4 a) noexcept               { return _mm_shuffle_ps (a.v, a.v, _MM_SHUFFLE (2, 3, 0, 1)); }
 inline Float4 swapHalves (Float4 a) noexcept              { return _mm_shuffle_ps (a.v, a.v, _MM_SHUFFLE (1, 0, 3, 2)); }
+inline Float4 oneBack (Float4 a, Float4 b) noexcept       { return _mm_move_ss (_mm_shuffle_ps (b.v, b.v, _MM_SHUFFLE (2, 1, 0, 0)), _mm_shuffle_ps (a.v, a.v, _MM_SHUFFLE (3, 3, 3, 3))); }
 inline Float4 firstPairs (Float4 a, Float4 b) noexcept    { return _mm_movelh_ps (a.v, b.v); }
 inline Float4 joinPairs (Float4 a, Float4 b) noexcept     { return _mm_shuffle_ps (a.v, b.v, _MM_SHUFFLE (3, 2, 1, 0)); }
 inline Float4 splitExponent (Float4 x, Float4& exponent) noexcept
@@ -338,6 +341,7 @@ inline Float4 ifLarger (Float4 a, Float4 b, Float4 x, Float4 y) noexcept { for (
 inline Float4 squareRoot (Float4 a) noexcept              { for (auto& x : a.d) x = std::sqrt (x); return a; }
 inline Float4 swapPairs (Float4 a) noexcept               { return { { a.d[1], a.d[0], a.d[3], a.d[2] } }; }
 inline Float4 swapHalves (Float4 a) noexcept              { return { { a.d[2], a.d[3], a.d[0], a.d[1] } }; }
+inline Float4 oneBack (Float4 a, Float4 b) noexcept       { return { { a.d[3], b.d[0], b.d[1], b.d[2] } }; }
 inline Float4 firstPairs (Float4 a, Float4 b) noexcept    { return { { a.d[0], a.d[1], b.d[0], b.d[1] } }; }
 inline Float4 joinPairs (Float4 a, Float4 b) noexcept     { return { { a.d[0], a.d[1], b.d[2], b.d[3] } }; }
 inline Float4 splitExponent (Float4 x, Float4& exponent) noexcept
