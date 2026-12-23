@@ -5,6 +5,7 @@
 // st::dsp — real-time-safe DSP building blocks shared by ST plugins.
 //   ../core/Simd.h Double2 / Float4: exact side-by-side arithmetic for inner loops
 //   FastMath.h     exp / log / tanh / pow for sample loops (no calls, vectorises)
+//   Analog.h       tube, transistor, diode, tape and iron stages for saturation (antialiased, with moving bias)
 //   Utils.h        dB helpers, LinearSmoother, pan law, mid/side, buffer sanitiser
 //   Filters.h      Biquad (RBJ), Svf (TPT), OnePole, DcBlocker, TiltFilter
 //   Crossover.h    N-band Linkwitz-Riley crossover (LR2/LR4/LR8)
@@ -22,6 +23,7 @@
 
 #include "Utils.h"
 #include "FastMath.h"
+#include "Analog.h"
 #include "Filters.h"
 #include "Crossover.h"
 #include "Dynamics.h"

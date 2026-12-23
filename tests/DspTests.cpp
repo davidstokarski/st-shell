@@ -1,5 +1,7 @@
 // ST Shell DSP tests. Console app; exit code = number of failed checks.
 
+#include <algorithm>
+#include <random>
 #include <st_shell/st_shell.h>
 
 #include <chrono>
@@ -1506,6 +1508,96 @@ void testFastForms()
 }
 } // namespace
 
+//==============================================================================
+namespace
+{
+/** Level of one frequency in the second half of x (whole periods), and what is neither it nor a harmonic below 20 kHz. */
+double toneLevel (const std::vector<float>& x, double hz, double fs)
+{
+    double re = 0.0, im = 0.0;
+    const size_t from = x.size() / 2;
+    for (size_t i = from; i < x.size(); ++i)
+    {
+        const double w = 6.283185307179586 * hz * (double) i / fs;
+        re += x[i] * std::cos (w);
+        im += x[i] * std::sin (w);
+    }
+    return 2.0 * std::sqrt (re * re + im * im) / (double) (x.size() - from);
+}
+}
+
+static void testAnalog()
+{
+    using namespace st::dsp::analog;
+    using Kind = Colour::Kind;
+    std::printf ("\n[analog parts]\n");
+    const Kind kinds[] = { Kind::tube, Kind::tape, Kind::transformer, Kind::diode, Kind::soft };
+    const char* const names[] = { "tube", "tape", "transformer", "diode", "soft" };
+    constexpr double fs = 96000.0;
+    auto tone = [] (double hz, double level, int n = 19200)
+    {
+        std::vector<float> x ((size_t) n);
+        for (int i = 0; i < n; ++i) x[(size_t) i] = (float) (level * std::sin (6.283185307179586 * hz * i / fs));
+        return x;
+    };
+    auto run = [] (Kind k, std::vector<float> x, int block = 64)
+    {
+        Colour c;
+        c.prepare (fs);
+        c.reset (k);
+        for (int at = 0; at < (int) x.size(); at += block) c.process (k, x.data() + at, std::min (block, (int) x.size() - at));
+        return x;
+    };
+
+    for (const auto& c : { triode(), triode (0.3f, 0.5f), mellowTriode(), pentode(), pushPull(), silicon(), germanium(), diodes(), gentle(), soft (0.1f) })
+        check (std::abs (c.at (0.0f)) < 1.0e-6f && std::abs ((c.at (1.0e-2f) - c.at (-1.0e-2f)) / 2.0e-2f - 1.0f) < 0.01f,
+               fmt ("curve: 0 stays 0, slope 1 (%.5f)", (c.at (1.0e-2f) - c.at (-1.0e-2f)) / 2.0e-2f));
+
+    for (int k = 0; k < 5; ++k)
+    {
+        const auto kind = kinds[k];
+        // quiet: as if it was not there
+        double worst = 0.0;
+        for (double hz : { 40.0, 100.0, 1000.0, 5000.0, 10000.0, 15000.0 })
+            worst = std::max (worst, std::abs (toDb (toneLevel (run (kind, tone (hz, 0.001)), hz, fs) / 0.001)));
+        check (worst < (kind == Kind::tape ? 0.9 : 0.5), fmt ("%s: flat for small signals (%.2f dB)", names[k], worst));
+
+        // it cleans up: 20 dB less level, far less distortion
+        auto dirt = [&] (double level) { const auto y = run (kind, tone (200.0, level)); return std::hypot (toneLevel (y, 400.0, fs), toneLevel (y, 600.0, fs)) / toneLevel (y, 200.0, fs); };
+        const double loud = dirt (0.7), quiet = dirt (0.07);
+        check (loud > 0.01 && quiet < 0.25 * loud && dirt (0.007) < 0.005, fmt ("%s: cleans up (%.2f %% loud, %.3f %% quiet)", names[k], 100.0 * loud, 100.0 * quiet));
+
+        // nothing folds back: 7 kHz driven hard, the first products that land below 20 kHz are at 2 and 5 kHz
+        const auto hot = run (kind, tone (7000.0, 4.0));
+        const double whole = toneLevel (hot, 7000.0, fs);
+        double folded = 0.0;
+        for (double hz : { 1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 9000.0, 11000.0, 12000.0, 16000.0 }) folded = std::max (folded, toneLevel (hot, hz, fs) / whole);
+        check (toDb (folded) < -40.0, fmt ("%s: folds back %.1f dB", names[k], toDb (folded)));
+
+        // block sizes don't matter, silence is silence, nonsense does not blow up
+        auto noise = tone (330.0, 1.5);
+        std::minstd_rand random (7);
+        for (auto& v : noise) v += (float) ((double) random() / 2147483647.0 - 0.5);
+        const auto a = run (kind, noise, 64), b = run (kind, noise, 7), one = run (kind, noise, 1);
+        double apart = 0.0, peak = 0.0;
+        for (size_t i = 0; i < a.size(); ++i) { apart = std::max ({ apart, (double) std::abs (a[i] - b[i]), (double) std::abs (a[i] - one[i]) }); peak = std::max (peak, (double) std::abs (a[i])); }
+        check (apart < 2.0e-3, fmt ("%s: the same in any block size (%.6f)", names[k], apart));
+        check (peak < 3.0, fmt ("%s: bounded (%.2f)", names[k], peak));
+        noise.resize (noise.size() + 96000, 0.0f);
+        const auto after = run (kind, noise);
+        check (std::abs (after.back()) < 1.0e-5f, fmt ("%s: comes to rest (%.8f)", names[k], after.back()));
+        const auto silent = run (kind, std::vector<float> (4800, 0.0f));
+        check (*std::max_element (silent.begin(), silent.end()) < 1.0e-7f && *std::min_element (silent.begin(), silent.end()) > -1.0e-7f, fmt ("%s: silence stays silent", names[k]));
+    }
+
+    // tape: loud highs give way, loud mids much less. Tube: the second harmonic grows into the note
+    auto loss = [&] (double hz) { return toDb (toneLevel (run (Kind::tape, tone (hz, 0.7)), hz, fs) / 0.7); };
+    check (loss (10000.0) < loss (1000.0) - 1.5, fmt ("tape: highs saturate first (10 kHz %.2f dB, 1 kHz %.2f dB)", loss (10000.0), loss (1000.0)));
+    const auto note = run (Kind::tube, tone (200.0, 1.2, 48000));
+    auto second = [&] (size_t from) { std::vector<float> part (note.begin() + (long) from, note.begin() + (long) from + 960); part.insert (part.end(), part.begin(), part.end()); return toneLevel (part, 400.0, fs) / toneLevel (part, 200.0, fs); };
+    check (std::abs (toDb (second (0) / second (24000))) > 1.0, fmt ("tube: the second harmonic moves (%.1f dB at first, %.1f dB later)", toDb (second (0)), toDb (second (24000))));
+}
+
 int main()
 {
     const auto t0 = std::chrono::steady_clock::now();
@@ -1523,6 +1615,7 @@ int main()
     testConvolver();
     testStft();
     testFastForms();
+    testAnalog();
     benchmark();
 
     const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
