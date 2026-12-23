@@ -9,6 +9,36 @@ namespace
         return mm != nullptr && mm->isThisTheMessageThread();
     }
 
+    /** Runs `fn` on this binary's message thread and waits for it. False if that thread didn't get to it (`fn` then never
+        runs): two plug-ins asking each other at the same moment must not wait forever.
+
+        The callers are other ST plug-ins, on their message thread. On macOS and Windows that is the same thread for all, so
+        this is a plain call. On Linux a plug-in whose window the host hasn't opened yet can have a message thread of its own. */
+    template <typename Fn>
+    bool callOnMessageThread (Fn&& fn)
+    {
+        auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+        if (mm == nullptr) return false;
+        if (mm->currentThreadHasLockedMessageManager()) { fn(); return true; }
+
+        enum { waiting, started, givenUp };
+        struct Call { std::atomic<int> state { waiting }; juce::WaitableEvent done; };
+        auto call = std::make_shared<Call>();
+        const bool posted = juce::MessageManager::callAsync ([call, &fn]   // (fn is only touched while we still wait for it)
+        {
+            int expected = waiting;
+            if (! call->state.compare_exchange_strong (expected, started)) return;
+            fn();
+            call->done.signal();
+        });
+        if (! posted) return false;
+        if (call->done.wait (250.0)) return true;
+        int expected = waiting;
+        if (call->state.compare_exchange_strong (expected, givenUp)) return false;
+        call->done.wait (-1.0);
+        return true;
+    }
+
     struct SharedLock
     {
         shared::Registry& r;
@@ -118,7 +148,7 @@ namespace
         if (number != nullptr) *number = p->getInstanceNumber();
     }
 
-    uint64_t apiCreateView (void* ctx)
+    uint64_t createView (void* ctx)
     {
         auto* p = static_cast<ProcessorBase*> (ctx);
         auto content = p->createStripView();
@@ -137,7 +167,7 @@ namespace
         return id;
     }
 
-    void apiDestroyView (uint64_t id)
+    void destroyView (uint64_t id)
     {
         std::unique_ptr<StripHost> dead;
         {
@@ -150,7 +180,7 @@ namespace
         }
     }
 
-    int apiPreferredWidth (uint64_t id, int height)
+    int preferredWidth (uint64_t id, int height)
     {
         auto& s = ViewServer::get();
         const juce::ScopedLock sl (s.lock);
@@ -158,14 +188,14 @@ namespace
         return it == s.views.end() ? 0 : it->second.owner->getStripWidth (height);
     }
 
-    void apiSetViewSize (uint64_t id, int w, int h)
+    void setViewSize (uint64_t id, int w, int h)
     {
         auto& s = ViewServer::get();
         const juce::ScopedLock sl (s.lock);
         if (auto it = s.views.find (id); it != s.views.end()) it->second.host->setSize (juce::jmax (1, w), juce::jmax (1, h));
     }
 
-    int apiRender (uint64_t id, uint32_t* pixels, int pw, int ph, int stride, float scale)
+    int renderView (uint64_t id, uint32_t* pixels, int pw, int ph, int stride, float scale)
     {
         auto& s = ViewServer::get();
         const juce::ScopedLock sl (s.lock);
@@ -184,7 +214,7 @@ namespace
         return 1;
     }
 
-    int apiMouse (uint64_t id, int type, float x, float y, uint32_t mods, float wheelX, float wheelY, int clicks)
+    int sendMouse (uint64_t id, int type, float x, float y, uint32_t mods, float wheelX, float wheelY, int clicks)
     {
         auto& s = ViewServer::get();
         const juce::ScopedLock sl (s.lock);
@@ -262,6 +292,46 @@ namespace
             default:
                 return 0;
         }
+    }
+
+    // The view functions as other binaries call them.
+    uint64_t apiCreateView (void* ctx)
+    {
+        uint64_t id = 0;
+        callOnMessageThread ([&] { id = createView (ctx); });
+        return id;
+    }
+
+    void apiDestroyView (uint64_t id)
+    {
+        if (callOnMessageThread ([id] { destroyView (id); })) return;
+        juce::MessageManager::callAsync ([id] { destroyView (id); });
+    }
+
+    int apiPreferredWidth (uint64_t id, int height)
+    {
+        int w = 0;
+        callOnMessageThread ([&] { w = preferredWidth (id, height); });
+        return w;
+    }
+
+    void apiSetViewSize (uint64_t id, int w, int h)
+    {
+        callOnMessageThread ([&] { setViewSize (id, w, h); });
+    }
+
+    int apiRender (uint64_t id, uint32_t* pixels, int pw, int ph, int stride, float scale)
+    {
+        int rendered = 0;
+        callOnMessageThread ([&] { rendered = renderView (id, pixels, pw, ph, stride, scale); });
+        return rendered;
+    }
+
+    int apiMouse (uint64_t id, int type, float x, float y, uint32_t mods, float wheelX, float wheelY, int clicks)
+    {
+        int used = 0;
+        callOnMessageThread ([&] { used = sendMouse (id, type, x, y, mods, wheelX, wheelY, clicks); });
+        return used;
     }
 
     const shared::InstanceApi localApi { (uint32_t) sizeof (shared::InstanceApi), apiGetInfo, apiCreateView, apiDestroyView,

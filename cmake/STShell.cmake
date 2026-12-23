@@ -24,7 +24,7 @@ option(ST_BUILD_STANDALONE "Also build a Standalone app (handy for development)"
 if(WIN32)
     option(ST_COPY_AFTER_BUILD "Copy plugins into the system VST3 folder after build" OFF)
 else()
-    option(ST_COPY_AFTER_BUILD "Copy plugins into ~/Library/Audio/Plug-Ins after build" ON)
+    option(ST_COPY_AFTER_BUILD "Copy plugins into ~/Library/Audio/Plug-Ins (Linux: ~/.vst3) after build" ON)
 endif()
 
 function(st_add_plugin target)
@@ -116,6 +116,7 @@ function(st_add_plugin target)
             juce::juce_dsp
             juce::juce_gui_extra
         PUBLIC
+            st::st_portable
             juce::juce_recommended_config_flags
             juce::juce_recommended_lto_flags
             juce::juce_recommended_warning_flags)

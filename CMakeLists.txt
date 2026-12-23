@@ -15,6 +15,15 @@ if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "MSVC runtime (static)")
 endif()
 
+# Linux: the same idea. Link st::st_portable into everything that ships (st_add_plugin does): the C++ runtime comes from
+# inside the binary, the libraries in it don't show up as symbols of the plug-in, and a missing symbol fails the build
+# instead of the user's DAW. The C library and the desktop's own libraries (freetype, fontconfig, ALSA) stay outside.
+add_library(st_portable INTERFACE)
+add_library(st::st_portable ALIAS st_portable)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(st_portable INTERFACE -static-libstdc++ -static-libgcc "LINKER:--exclude-libs,ALL" "LINKER:-z,defs")
+endif()
+
 # ---------------------------------------------------------------------------
 # JUCE
 # ---------------------------------------------------------------------------

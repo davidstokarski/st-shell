@@ -1,0 +1,29 @@
+# Builds the shell and runs its unit tests on Linux. Each plug-in's own workflow builds and tests that plug-in.
+name: Linux
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04   # the oldest system the plug-ins run on; it stays available when GitHub's own 22.04 machines go
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compiler and libraries
+        run: ./scripts/build-linux.sh --install-packages
+      - name: Build and test
+        run: ./scripts/build-linux.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-results
+          path: dist/test-results

@@ -101,3 +101,9 @@ target_link_libraries(StVst3HostTests
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")   # pictures of the screen and real mouse clicks
+    find_package(X11 REQUIRED COMPONENTS Xtst)
+    target_sources(StVst3HostTests PRIVATE X11Screen.cpp)
+    target_link_libraries(StVst3HostTests PRIVATE X11::X11 X11::Xtst)
+endif()

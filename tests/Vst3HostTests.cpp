@@ -10,9 +10,12 @@
 
 #include <iostream>
 #include <set>
+#include <thread>
 
 #if JUCE_WINDOWS
  #include <windows.h>
+#elif JUCE_LINUX
+ #include "X11Screen.h"
 #endif
 
 namespace
@@ -58,6 +61,20 @@ Result run (juce::AudioPluginInstance& p, int blocks, int blockSize)
     return r;
 }
 
+#if JUCE_LINUX
+juce::Image grabArea (x11::Area area)
+{
+    const auto pixels = x11::grab (area);
+    if (pixels.empty()) return {};
+    juce::Image img (juce::Image::RGB, area.w, area.h, true, juce::SoftwareImageType());
+    juce::Image::BitmapData bd (img, juce::Image::BitmapData::writeOnly);
+    for (int y = 0; y < area.h; ++y)
+        for (int x = 0; x < area.w; ++x)
+            bd.setPixelColour (x, y, juce::Colour (pixels[(size_t) y * (size_t) area.w + (size_t) x]));
+    return img;
+}
+#endif
+
 juce::Image grabWindow (juce::Component& window)
 {
    #if JUCE_WINDOWS
@@ -90,6 +107,8 @@ juce::Image grabWindow (juce::Component& window)
     DeleteDC (mem);
     ReleaseDC (nullptr, screen);
     return img;
+   #elif JUCE_LINUX
+    return grabArea (x11::areaOf ((unsigned long) window.getWindowHandle()));
    #else
     juce::ignoreUnused (window);
     return {};   // needs the screen recording permission on macOS
@@ -123,6 +142,16 @@ void clickAt (juce::Point<int> physical)
     mouse_event (MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
     pump (60);
     mouse_event (MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    pump (900);
+}
+#elif JUCE_LINUX
+void clickAt (juce::Point<int> p)
+{
+    x11::moveMouse (p.x, p.y);
+    pump (150);
+    x11::mouseButton (true);
+    pump (60);
+    x11::mouseButton (false);
     pump (900);
 }
 #endif
@@ -289,6 +318,17 @@ void testOne (juce::AudioPluginFormat& format, Plugin& pl, const juce::File& sna
                     check (visibleWindows() == before, "clicking away closes it");
                 }
             }
+           #elif JUCE_LINUX
+            {
+                const auto area = x11::areaOf ((unsigned long) window.getWindowHandle());
+                const int before = x11::visibleWindows();
+                clickAt ({ area.x + area.w - 34, area.y + 22 });
+                const int during = x11::visibleWindows();
+                save (grabArea (x11::screen()), snapshots, pl.desc.name + "-menu");
+                check (during > before, "the settings menu opens");
+                clickAt ({ area.x + area.w - 130, area.y + 22 });   // an empty part of the header
+                check (x11::visibleWindows() == before, "clicking away closes it");
+            }
            #endif
             if (ed->isResizable())
             {
@@ -337,6 +377,25 @@ void testTogether (juce::AudioPluginFormat& format, std::vector<Plugin>& plugins
         }
         check (rendered == 1 && countColours (img) > 10, info.kind + ": module drawn for another plug-in");
         info.api->destroyView (view);
+
+        // The same asked from another thread: on Linux two plug-ins can have different message threads.
+        std::atomic<bool> done { false };
+        int elsewhere = 0;
+        std::thread other ([&]
+        {
+            if (const auto v = info.api->createView (info.ctx); v != 0)
+            {
+                info.api->setViewSize (v, w, h);
+                std::vector<uint32_t> pixels ((size_t) (w * h));
+                elsewhere = info.api->render (v, pixels.data(), w, h, w * 4, 1.0f);
+                info.api->mouse (v, st::shared::mouseMove, 10.0f, 10.0f, 0, 0.0f, 0.0f, 0);
+                info.api->destroyView (v);
+            }
+            done = true;
+        });
+        while (! done) pump (5);
+        other.join();
+        check (elsewhere == 1, info.kind + ": module drawn for a plug-in with a message thread of its own");
     }
 
     registry.setRowPinned ("t:Host test", true);

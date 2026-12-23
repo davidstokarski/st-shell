@@ -16,6 +16,8 @@
  #undef near
  #undef far
  #undef small
+#elif JUCE_LINUX
+namespace juce::detail { bool dispatchNextMessageOnSystemQueue (bool returnIfNoPendingMessages); }   // juce_Messaging_linux.cpp
 #endif
 
 namespace st
@@ -48,6 +50,10 @@ inline void pumpMessages (double seconds)
         while (PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage (&msg); DispatchMessageW (&msg); }
         juce::Thread::sleep (1);
     }
+   #elif JUCE_LINUX
+    const auto end = juce::Time::getMillisecondCounterHiRes() + seconds * 1000.0;
+    while (juce::Time::getMillisecondCounterHiRes() < end)
+        if (! juce::detail::dispatchNextMessageOnSystemQueue (true)) juce::Thread::sleep (1);
    #else
     juce::Thread::sleep ((int) (seconds * 1000.0));
    #endif
