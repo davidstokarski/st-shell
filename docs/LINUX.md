@@ -16,7 +16,7 @@ macOS, then runs:
 | the plug-in's own tests | DSP and state differences between compilers |
 | editor snapshots (`--snapshot`) | fonts, layout, drawing |
 | `StVst3HostTests` ([tests/Vst3HostTests.cpp](../tests/Vst3HostTests.cpp)) | the real `.vst3` in a host: rates, block sizes, state, the editor in a real window (a virtual screen), a real click on the gear, the shared registry |
-| pluginval, strictness 8 | VST3 conformance |
+| pluginval, strictness 8 | VST3 conformance (version 1.0.4 now and then crashes by itself while closing a plug-in; the script knows that one crash by its stack and tries again) |
 | the standalone program starts | missing files or libraries |
 
 A program that crashes is run again in the debugger; its stack is in the log and in `test-results` (`<name> crash.log`).

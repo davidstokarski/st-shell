@@ -1,0 +1,47 @@
+# The public ST plug-ins together in one Linux process (shared registry, multiview modules, clean unload). Builds
+# nothing: it takes each plug-in's newest passing build, so run it again after the plug-ins have been rebuilt.
+name: Linux family
+on:
+  push:
+    paths: [".github/workflows/linux-family.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  together:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Newest passing builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          newest() { gh run list -R "$OWNER/$1" -w Linux -b "$2" -s success -L 1 --json databaseId --jq '.[0].databaseId // empty'; }
+          mkdir plugins
+          for p in st-eq st-sat st-dc st-comp st-split st-sample st-master st-mb st-vox st-dn st-ag; do
+            id="$(newest $p "$BRANCH")"; [ -n "$id" ] || id="$(newest $p main)"
+            [ -n "$id" ] || { echo "::error::$p has no passing Linux build"; exit 1; }
+            echo "$p: run $id"
+            gh run download "$id" -R "$OWNER/$p" -n linux-vst3 -D "archives/$p"
+            [ $p != st-sat ] || gh run download "$id" -R "$OWNER/$p" -n test-tools -D tools
+            tar -xzf "archives/$p"/*.tar.gz -C plugins
+          done
+          ls plugins
+      - name: Install them with install.sh, then host them together
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends xvfb openbox libxtst6 libasound2t64 \
+            libfreetype6 libfontconfig1 libxcomposite1 libxcursor1 libxext6 libxi6 libxinerama1 libxrandr2 libxrender1
+          for folder in plugins/*/; do "$folder/install.sh"; done
+          export DISPLAY=:87
+          Xvfb $DISPLAY -screen 0 1920x1200x24 > /dev/null 2>&1 &
+          sleep 2; openbox > /dev/null 2>&1 &
+          sleep 1
+          chmod +x tools/StVst3HostTests
+          tools/StVst3HostTests --snapshots pictures ~/.vst3/*.vst3
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures
+          path: pictures

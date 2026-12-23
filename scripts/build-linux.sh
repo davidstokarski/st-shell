@@ -69,11 +69,9 @@ run() { # name, minutes, program, arguments...
 
 # After a crash: runs the program again in the debugger (it may take more than one try) and shows where every thread was.
 showCrash() { # name, minutes, program, arguments...
-    local name="$1" minutes="$2" program="$3" seed log="$RESULTS/$1 crash.log"
+    local name="$1" minutes="$2" program="$3" log="$RESULTS/$1 crash.log"
     shift 3
     command -v gdb > /dev/null || { echo "gdb is not installed: no stack trace"; return; }
-    seed="$(sed -n 's/^Random seed: //p' "$RESULTS/$name.log" | head -1)"    # pluginval: the same random values again
-    if [[ -n "$seed" ]]; then set -- --random-seed "$seed" "$@"; fi
     for _ in 1 2 3; do
         timeout --kill-after=10 "${minutes}m" gdb -q -batch -iex "set debug-file-directory $BUILD/symbols:/usr/lib/debug" \
             -ex "set print thread-events off" -ex run -ex "bt 60" -ex "thread apply all bt 30" --args "$program" "$@" > "$log" 2>&1
@@ -83,6 +81,29 @@ showCrash() { # name, minutes, program, arguments...
         fi
     done
     echo "$name did not crash again in the debugger"
+}
+
+# pluginval, inside the debugger. Version 1.0.4 has a crash of its own, in about 1 of 50 runs: when it closes the plug-in, an
+# event can still reach the handlers of its run loop, which are gone by then (JUCE has fixed that since). Only that crash,
+# told by the top of its stack, gets another try. Every other one is a failure, also further up from that same function: it
+# is what calls the plug-in for its events.
+runPluginval() { # program, arguments...
+    local log="$RESULTS/pluginval.log" status result
+    if ! command -v gdb > /dev/null; then run "pluginval" 15 "$@"; return; fi
+    for _ in 1 2 3 4 5; do
+        status=0
+        timeout --kill-after=10 15m gdb -q -batch -iex "set debug-file-directory $BUILD/symbols:/usr/lib/debug" \
+            -ex "set print thread-events off" -ex run -ex "bt 60" -ex "thread apply all bt 30" --args "$@" > "$log" 2>&1 || status=$?
+        if grep -q "received signal" "$log"; then result="crashed"
+        elif grep -q "exited normally" "$log"; then result=""
+        elif [[ $status -eq 124 || $status -eq 137 ]]; then result="stopped after 15 minutes"
+        else result="$(grep -o "exited with code [0-9]*" "$log" || echo "did not finish")"; fi
+        if [[ "$result" != crashed ]] || ! sed -n '/received signal/,/^Thread /p' "$log" | grep -qE '^#[01] .*RunLoop::Impl::registerEventHandler'; then break; fi
+        echo "pluginval crashed in its own run loop while closing the plug-in: once more"
+        result="crashed in its own run loop, five times"
+    done
+    echo "::group::pluginval"; cut -c1-500 "$log"; echo "::endgroup::"
+    [[ -z "$result" ]]; note $? "pluginval${result:+ ($result)}"
 }
 
 # Takes the names and line numbers out of what ships, and keeps them for showCrash (found by the binary's build id).
@@ -212,7 +233,7 @@ if [[ $PLUGINVAL -eq 1 ]]; then
         curl -fsSL -o "$BUILD/pluginval.zip" "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip" \
             && sha256sum "$BUILD/pluginval.zip" && unzip -qo "$BUILD/pluginval.zip" -d "$BUILD/pluginval" && chmod +x "$BUILD/pluginval/pluginval"
     fi
-    run "pluginval" 15 "$BUILD/pluginval/pluginval" --strictness-level 8 --validate-in-process --timeout-ms 300000 --validate "$VST3"
+    runPluginval "$BUILD/pluginval/pluginval" --strictness-level 8 --validate-in-process --timeout-ms 300000 --validate "$VST3"
 fi
 
 # For the test of all plug-ins together (linux-family.yml)
