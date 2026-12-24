@@ -58,8 +58,10 @@ done
     echo
     echo "1. Copy the .vst3 bundles to      ~/Library/Audio/Plug-Ins/VST3/"
     echo "2. Copy the .component bundles to ~/Library/Audio/Plug-Ins/Components/"
+    echo "   The same folders in /Library (for every user of the Mac) work too."
     echo "3. These builds are ad-hoc signed (not notarised). If macOS blocks them, run once in Terminal:"
-    echo "     xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/ST* ~/Library/Audio/Plug-Ins/Components/ST*"
+    echo '     sudo find /Library/Audio/Plug-Ins ~/Library/Audio/Plug-Ins -name "ST *" -exec xattr -dr com.apple.quarantine {} +'
+    echo "   It finds the plug-ins in either Library and asks for your Mac password (nothing shows while you type)."
     echo "4. Restart your DAW (Logic: it rescans Audio Units on launch)."
 } > "$STAGE/INSTALL.txt"
 
