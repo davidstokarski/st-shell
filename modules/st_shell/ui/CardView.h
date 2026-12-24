@@ -49,7 +49,7 @@ public:
     {
         juce::RangedAudioParameter* param = nullptr;
         juce::String label;
-        juce::Colour colour;                              // transparent = the heading's
+        juce::Colour colour = {};                         // transparent = the heading's
         bool bipolar = false;
         std::function<juce::String (float)> text = {};    // plain value -> text (null = the parameter's own, shortened)
     };
