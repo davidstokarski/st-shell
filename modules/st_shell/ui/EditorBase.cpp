@@ -95,7 +95,15 @@ HeaderBar::HeaderBar (ProcessorBase& p) : proc (p), product (JucePlugin_Name)
     for (auto* b : { &abButton, &copyButton, &saveButton })
         addAndMakeVisible (b);
 
-    undoButton.onClick = [this] { proc.undoManager.undo(); };
+    // The keyboard belongs to the window and the host: a Return after a click must not press A/B. A press on any of them hands
+    // the keyboard to the window (mouseDown), so a value that is still being typed is set before the button does its work.
+    for (auto* b : buttons())
+    {
+        b->setWantsKeyboardFocus (false);
+        b->addMouseListener (this, false);
+    }
+
+    undoButton.onClick = [this] { proc.undoLastStep(); };
     redoButton.onClick = [this] { proc.undoManager.redo(); };
     prevButton.onClick = [this] { proc.presets.loadPrevious(); };
     nextButton.onClick = [this] { proc.presets.loadNext(); };
@@ -108,17 +116,17 @@ HeaderBar::HeaderBar (ProcessorBase& p) : proc (p), product (JucePlugin_Name)
     proc.ab.addChangeListener (this);
     refreshAB();
     startTimerHz (6);
+}
 
-    // rest the pointer on Undo / Redo to see the history
-    undoButton.addMouseListener (this, false);
-    redoButton.addMouseListener (this, false);
+std::array<juce::Component*, 9> HeaderBar::buttons()
+{
+    return { &undoButton, &redoButton, &prevButton, &nextButton, &settingsButton, &multiViewButton, &abButton, &copyButton, &saveButton };
 }
 
 HeaderBar::~HeaderBar()
 {
     history.reset();
-    undoButton.removeMouseListener (this);
-    redoButton.removeMouseListener (this);
+    for (auto* b : buttons()) b->removeMouseListener (this);
     proc.presets.removeChangeListener (this);
     proc.ab.removeChangeListener (this);
 }
@@ -233,11 +241,11 @@ void HeaderBar::paint (juce::Graphics& g)
         auto name = proc.presets.getCurrentName();
         g.setColour (over || t.isSilk() ? t.text : t.text.withAlpha (0.9f));
         g.setFont (t.isSilk() ? fonts::semibold (15.0f) : fonts::medium (14.0f));
-        g.drawText (name, p, juce::Justification::centred, true);
+        g.drawText (name, p.reduced (14.0f, 0.0f), juce::Justification::centred, true);     // room for the dot beside a long name
 
         if (modified)
         {
-            const float tw = fonts::stringWidth (g.getCurrentFont(), name);
+            const float tw = juce::jmin (fonts::stringWidth (g.getCurrentFont(), name), p.getWidth() - 28.0f);
             g.setColour (t.accent2);
             g.fillEllipse (p.getCentreX() + tw * 0.5f + 6.0f, p.getCentreY() - 2.5f, 5.0f, 5.0f);
         }
@@ -246,7 +254,9 @@ void HeaderBar::paint (juce::Graphics& g)
 
 void HeaderBar::mouseDown (const juce::MouseEvent& e)
 {
-    if (e.eventComponent == &undoButton || e.eventComponent == &redoButton) { ++hoverToken; return; }
+    if (auto* window = findParentComponentOfClass<juce::AudioProcessorEditor>(); window != nullptr && window->isShowing()) window->grabKeyboardFocus();
+    if (e.eventComponent == &undoButton || e.eventComponent == &redoButton) ++hoverToken;      // (rest the pointer on them to see the history)
+    if (e.eventComponent != this) return;
     if (presetArea.contains (e.getPosition()))
         showPresetMenu();
 }
@@ -538,7 +548,7 @@ bool EditorBase::keyPressed (const juce::KeyPress& key)
     if (mods.isCommandDown() && key.getKeyCode() == 'Z')
     {
         if (mods.isShiftDown()) processorBase.undoManager.redo();
-        else processorBase.undoManager.undo();
+        else processorBase.undoLastStep();
         return true;
     }
     if (mods.isCommandDown() && key.getKeyCode() == 'Y')

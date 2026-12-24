@@ -64,6 +64,17 @@ public:
     virtual void stateRestored() {}
 
     //==============================================================================
+    /** Undo, message thread. A value changed a moment ago may not have reached the state yet: it is written first, or undo
+        would take back the step before it. */
+    void undoLastStep()
+    {
+        apvts.copyState();
+        undoManager.undo();
+        // a value that went to 0..1 and back can differ in its last digit: written as a step of its own, it would end the redo list
+        apvts.copyState();
+        undoManager.undoCurrentTransactionOnly();
+    }
+
     /** Cross-instance identity (see InstanceRegistry): session number, host track name / colour. */
     int getInstanceNumber() const noexcept { return instanceNumber; }
     juce::String getTrackName() const;

@@ -13,12 +13,16 @@ void ValueEntry::open (juce::Component& owner, juce::Rectangle<int> area, const 
     ed.setText (text, false);
     ed.selectAll();
     ed.setSelectAllWhenFocused (true);
+    before = text;
+    onApply = apply;
 
     auto finish = [this, field = &ed, done = std::make_shared<bool> (false), apply, safe = juce::Component::SafePointer<juce::Component> (&owner)] (bool use)
     {
-        if (*done) return;
+        if (*done || editor.get() != field) return;
         *done = true;
-        if (use) apply (field->getText());
+        const bool typed = field->getText() != before;      // only looked at, it changes nothing: the value may have moved on, and the text is rounded
+        before = field->getText();                          // dealt with, should close() come before it is gone
+        if (use && typed) apply (before);
         juce::MessageManager::callAsync ([this, field, safe]
         {
             // the field is a member of its owner: gone with it, or replaced by a newer one
@@ -29,6 +33,13 @@ void ValueEntry::open (juce::Component& owner, juce::Rectangle<int> area, const 
     ed.onEscapeKey = [finish] { finish (false); };
     ed.onFocusLost = [finish] { finish (true); };
     ed.grabKeyboardFocus();
+}
+
+void ValueEntry::close()
+{
+    if (editor == nullptr) return;
+    const auto field = std::move (editor);        // from here on its callbacks do nothing
+    if (field->getText() != before) onApply (field->getText());
 }
 
 //==============================================================================
@@ -46,6 +57,7 @@ ParameterControl::ParameterControl (juce::RangedAudioParameter& p, juce::UndoMan
 
 void ParameterControl::beginEdit()
 {
+    wheelTurn = nullptr;
     if (! gestureActive)
     {
         attachment.beginGesture();
@@ -71,6 +83,7 @@ void ParameterControl::endEdit()
 
 void ParameterControl::setNormalisedAsGesture (float n)
 {
+    wheelTurn = nullptr;
     attachment.setValueAsCompleteGesture (param.convertFrom0to1 (juce::jlimit (0.0f, 1.0f, n)));
     nameUndoStep();
 }
@@ -541,6 +554,7 @@ juce::Range<float> Knob::captionSplit() const
 void Knob::setRimAsGesture (float n)
 {
     if (! hasRimControl()) return;
+    wheelTurn = nullptr;
     rimAttachment->setValueAsCompleteGesture (rimParam->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, n)));
     nameUndoStep (*rimParam);
 }
@@ -1149,8 +1163,21 @@ void Knob::paint (juce::Graphics& g)
     }
 }
 
+void Knob::closeTextEntry()
+{
+    if (textEntry == nullptr) return;
+    const auto field = std::move (textEntry);     // from here on its callbacks do nothing
+    if (field->getText() == textBefore) return;
+    if (textEntryForRim) setRimAsGesture (rimParam->getValueForText (field->getText()));
+    else setNormalisedAsGesture (param.getValueForText (field->getText()));
+}
+
 void Knob::mouseDown (const juce::MouseEvent& e)
 {
+    // a field that is still open would put its old text back later (the third click of a triple click leaves it open)
+    if (e.getNumberOfClicks() < 3) closeTextEntry();
+    wheelTurn = nullptr;
+
     const auto zone = zoneAt (e.position);
     if (isRimZone (zone))
     {
@@ -1232,6 +1259,7 @@ void Knob::mouseDrag (const juce::MouseEvent& e)
     const float pixelsForFull = e.mods.isShiftDown() ? 1600.0f : 240.0f;
     const float d = (-delta.y + delta.x * 0.35f) / pixelsForFull;
     if (d == 0.0f) return;
+    textEntry.reset();                                        // left open by the third press of a triple click: the drag counts
 
     if (dragZone == Zone::rim && rimAttachment != nullptr)
     {
@@ -1309,6 +1337,7 @@ void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDeta
     const float step = (e.mods.isShiftDown() ? 0.002f : 0.02f) * (w.isReversed ? -1.0f : 1.0f);
     const float dy = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX;
     if (dy == 0.0f) return;
+    closeTextEntry();
 
     if (isDial() && isRimZone (zoneAt (e.position)))
     {
@@ -1317,13 +1346,29 @@ void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDeta
     }
 
     const int steps = param.getNumSteps();
-    float n = normValue;
     if (steps > 1 && steps < 64)
-        n += (dy > 0 ? 1.0f : -1.0f) / (float) (steps - 1);
-    else
-        n += step * (dy > 0 ? 1.0f : -1.0f) * juce::jmin (4.0f, 1.0f + std::abs (dy) * 4.0f);
+    {
+        setNormalisedAsGesture (normValue + (dy > 0 ? 1.0f : -1.0f) / (float) (steps - 1));
+        return;
+    }
+    const float n = juce::jlimit (0.0f, 1.0f, normValue + step * (dy > 0 ? 1.0f : -1.0f) * juce::jmin (4.0f, 1.0f + std::abs (dy) * 4.0f));
+    if (juce::exactlyEqual (n, normValue)) return;
 
-    setNormalisedAsGesture (n);
+    // one turn of the wheel is one undo step, however many events it sends, until another control is used
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    const bool sameTurn = wheelTurn == this && now - lastWheel < 600.0;
+    lastWheel = now;
+    if (! sameTurn)
+    {
+        if (undo != nullptr) undo->beginNewTransaction();     // also when this first event is too small to change anything
+        setNormalisedAsGesture (n);
+        wheelTurn = this;
+        return;
+    }
+    param.beginChangeGesture();
+    setNormalisedDuringEdit (n);
+    param.endChangeGesture();
+    nameUndoStep();
 }
 
 void Knob::showTextEntry() { openTextEntry (false); }
@@ -1339,22 +1384,25 @@ void Knob::openTextEntry (bool forRim)
     ed.setBounds (area.withSizeKeepingCentre (juce::jmax (56, getWidth() - 4), area.getHeight()));
     ed.setJustification (juce::Justification::centred);
     ed.setFont (fonts::semibold (12.0f));
-    ed.setText (textEntryForRim ? rimParam->getText (rimNorm, 32) : param.getText (normValue, 32), false);
+    textBefore = textEntryForRim ? rimParam->getText (rimNorm, 32) : param.getText (normValue, 32);
+    ed.setText (textBefore, false);
     ed.selectAll();
     ed.setSelectAllWhenFocused (true);
 
-    auto finish = [this] (bool apply)
+    auto finish = [this, field = &ed] (bool apply)
     {
-        if (textEntry == nullptr) return;
-        if (apply)
+        if (textEntry.get() != field) return;
+        const bool typed = field->getText() != textBefore;  // (as in ValueEntry)
+        textBefore = field->getText();                      // dealt with, should closeTextEntry() come before it is gone
+        if (apply && typed)
         {
             const auto text = textEntry->getText();
             if (textEntryForRim) setRimAsGesture (rimParam->getValueForText (text));
             else setNormalisedAsGesture (param.getValueForText (text));
         }
-        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<Knob> (this)]
+        juce::MessageManager::callAsync ([field, safe = juce::Component::SafePointer<Knob> (this)]
         {
-            if (safe != nullptr) { safe->textEntry.reset(); safe->repaint(); }
+            if (safe != nullptr && safe->textEntry.get() == field) { safe->textEntry.reset(); safe->repaint(); }
         });
     };
 

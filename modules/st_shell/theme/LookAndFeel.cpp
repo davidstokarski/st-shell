@@ -857,7 +857,7 @@ juce::Rectangle<int> LookAndFeel::getTooltipBounds (const juce::String& tip, juc
     s.append (tip, fonts::medium (12.0f), Theme::get().text);
     juce::TextLayout tl;
     tl.createLayout (s, 280.0f);
-    const int w = (int) tl.getWidth() + 20, h = (int) tl.getHeight() + 12;
+    const int w = (int) std::ceil (tl.getWidth()) + 20, h = (int) std::ceil (tl.getHeight()) + 12;   // (cut off, the text would wrap again when it is drawn)
 
     return juce::Rectangle<int> (pos.x > parent.getCentreX() ? pos.x - (w + 12) : pos.x + 18,
                                  pos.y > parent.getCentreY() ? pos.y - (h + 8) : pos.y + 8, w, h)

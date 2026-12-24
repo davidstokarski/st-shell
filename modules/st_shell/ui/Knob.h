@@ -12,9 +12,13 @@ class ValueEntry
 public:
     void open (juce::Component& owner, juce::Rectangle<int> area, const juce::String& text, std::function<void (const juce::String&)> apply);
     bool isOpen() const noexcept { return editor != nullptr; }
+    /** Takes the field away at once; a text that was typed in it still counts. For the start of another gesture. */
+    void close();
 
 private:
     std::unique_ptr<juce::TextEditor> editor;
+    juce::String before;
+    std::function<void (const juce::String&)> onApply;
 };
 
 /** Base for controls bound directly to a host parameter (gestures, undo, host context menu). */
@@ -44,6 +48,7 @@ protected:
     /** Types the value in a field over `area`. */
     void openValueEntry (juce::Rectangle<int> area);
     ValueEntry valueEntry;
+    static inline const ParameterControl* wheelTurn = nullptr;     // whose wheel is being turned: its events share one undo step (message thread)
     void showContextMenu (std::function<void (juce::PopupMenu&)> addOwnItems);
     /** The same menu for another parameter of the control (the ring of a knob). */
     void showContextMenuFor (juce::RangedAudioParameter&, std::function<void (juce::PopupMenu&)> addOwnItems,
@@ -218,6 +223,9 @@ private:
     bool modDropHover = false, modDropHint = false;
     juce::Colour modDropColour;
     std::unique_ptr<juce::TextEditor> textEntry;
+    juce::String textBefore;
+    double lastWheel = 0.0;                            // ms: when the wheel last turned it
+    void closeTextEntry();
 
     // Look::dial
     bool hasRimCentre = false, centreReadout = false, rimDropHover = false, rimDropHint = false, textEntryForRim = false;

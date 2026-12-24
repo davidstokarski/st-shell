@@ -63,6 +63,7 @@ private:
     ProcessorBase& proc;
     juce::String product;
     juce::Colour logoColour;
+    std::array<juce::Component*, 9> buttons();
     IconButton undoButton { icons::Icon::undo, "Undo" }, redoButton { icons::Icon::redo, "Redo" };
     IconButton prevButton { icons::Icon::chevronLeft, "Previous preset" }, nextButton { icons::Icon::chevronRight, "Next preset" };
     FlatButton abButton { "A", "Switch between compare slots A and B" };
@@ -130,6 +131,13 @@ private:
         void paint (juce::Graphics& g) override { owner.paintBackground (g, getLocalBounds()); }
         void paintOverChildren (juce::Graphics& g) override { owner.paintOverlay (g, getLocalBounds()); }
         void resized() override;
+        /** A click on something without use for the keyboard gives it to the window. JUCE would pick the first component that takes
+            it, and that one, a button for example, would then answer to Return and Space instead of the host. */
+        std::unique_ptr<juce::ComponentTraverser> createKeyboardFocusTraverser() override
+        {
+            struct NoDefault : juce::KeyboardFocusTraverser { juce::Component* getDefaultComponent (juce::Component*) override { return nullptr; } };
+            return std::make_unique<NoDefault>();
+        }
         EditorBase& owner;
     };
 

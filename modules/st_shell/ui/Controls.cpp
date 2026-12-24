@@ -408,6 +408,7 @@ void NumberBox::paint (juce::Graphics& g)
 
 void NumberBox::mouseDown (const juce::MouseEvent& e)
 {
+    if (e.getNumberOfClicks() < 3) valueEntry.close();     // or it would put its old text back later
     if (e.mods.isPopupMenu()) { showContextMenu ({}); return; }
     if (e.mods.isAltDown()) { resetToDefault(); return; }
     if (e.mods.isCommandDown())
@@ -427,6 +428,7 @@ void NumberBox::mouseDrag (const juce::MouseEvent& e)
     if (! dragging) return;
     const float dy = lastY - e.position.y;
     lastY = e.position.y;
+    if (dy != 0.0f && valueEntry.isOpen()) valueEntry = {};    // left open by the third press of a triple click: the drag counts
     normValue = juce::jlimit (0.0f, 1.0f, normValue + dy / (e.mods.isShiftDown() ? 1500.0f : 220.0f));
     setNormalisedDuringEdit (normValue);
     repaint();
