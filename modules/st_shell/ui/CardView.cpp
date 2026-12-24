@@ -44,6 +44,7 @@ void CardView::updateKnobs()
         {
             auto k = std::make_unique<Knob> (*s.param, &base.undoManager, s.label);
             k->setSize (Knob::Size::mini);
+            k->setLook (Knob::Look::glass);   // on every card, also of a plug-in whose own window has other knobs
             k->setBipolar (s.bipolar);
             k->setTitle (s.label);
             addChildComponent (*k);
@@ -159,7 +160,7 @@ void CardView::paintHeading (juce::Graphics& g, juce::Rectangle<float> area)
         g.setFont (fonts::medium (11.5f));
         if (fonts::stringWidth (fonts::medium (11.5f), h.side) <= rest.getWidth())
         {
-            g.setColour (t.accent);
+            g.setColour (t.silkInkQuiet);
             g.drawText (h.side, rest, juce::Justification::centredLeft, false);
         }
     }

@@ -15,4 +15,5 @@
 #include "Popover.cpp"
 #include "UpdateNotice.cpp"
 #include "CardView.cpp"
+#include "BypassNote.cpp"
 #include "MultiView.cpp"
