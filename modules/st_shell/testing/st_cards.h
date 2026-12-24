@@ -3,6 +3,8 @@
 // A plug-in's card in the multiview (st::CardView), checked and drawn at every size it is shown in.
 //   st::testing::checkCard (processor, [] (bool ok, const juce::String& what) { check (ok, what); });
 //   st::testing::shootCard (processor, folder.getChildFile ("card.png"));
+// With ST_CARD_SHOTS=<folder> in the environment, checkCard also writes a sheet of the card as it is and with a few of the
+// factory presets, with something playing.
 #include "st_gestures.h"
 
 namespace st::testing
@@ -19,6 +21,87 @@ inline void runCard (CardView& c, int steps = 30, const std::function<void()>& f
 {
     for (int i = 0; i < steps; ++i) { if (feed) feed(); c.tick (1.0 / 30.0); }
 }
+
+/** Every size on one sheet, at 2x. */
+inline void shootCard (ProcessorBase& p, const juce::File& file, const std::function<void()>& feed = {})
+{
+    const auto& t = Theme::get();
+    const auto info = p.getCard();
+    const auto glyph = juce::Drawable::parseSVGPath (info.glyph);
+    juce::Image sheet (juce::Image::ARGB, 2 * 1212, 2 * 336, true);
+    juce::Graphics g (sheet);
+    g.addTransform (juce::AffineTransform::scale (2.0f));
+    g.fillAll (t.bg0);
+    int x = 12, y = 12;
+    for (auto& s : cardSizes())
+    {
+        auto strip = p.createStripView();
+        auto* card = dynamic_cast<CardView*> (strip.get());
+        if (card == nullptr) return;
+        card->setSize (s.getWidth(), s.getHeight());
+        runCard (*card, 40, feed);
+        if (s.getHeight() == CardView::openHeight && y < 100) { x = 12; y = 160; }
+        const auto r = s.withPosition (x, y).toFloat();
+        {
+            const juce::Graphics::ScopedSaveState state (g);
+            juce::Path shape;
+            shape.addRoundedRectangle (r, 12.0f);
+            g.reduceClipRegion (shape);
+            g.setGradientFill (juce::ColourGradient (t.bg1.interpolatedWith (t.displayTop, 0.75f), 0.0f, r.getY(), t.bg1, 0.0f, r.getBottom(), false));
+            g.fillRect (r);
+            g.addTransform (juce::AffineTransform::translation (r.getPosition()));
+            card->paintEntireComponent (g, true);
+        }
+        g.setColour (juce::Colours::white.withAlpha (0.12f));
+        g.drawRoundedRectangle (r.reduced (0.5f), 11.5f, 1.0f);
+        card::glyph (g, glyph, { r.getX() + 9.0f, r.getY() + 7.0f, 16.0f, 16.0f }, t.silkMark);
+        g.setFont (fonts::semibold (12.0f));
+        g.drawText (info.name, juce::Rectangle<float> (r.getX() + 30.0f, r.getY() + 6.0f, 80.0f, 18.0f), juce::Justification::centredLeft, false);
+        x += s.getWidth() + 14;
+    }
+    file.getParentDirectory().createDirectory();
+    file.deleteFile();
+    juce::FileOutputStream out (file);
+    juce::PNGImageFormat().writeImageToStream (sheet, out);
+}
+/** A bar of something to look at: a kick and a snare, a bass, a voice-like tone that slides, hiss. */
+struct CardSound
+{
+    explicit CardSound (ProcessorBase& p) : proc (p), rate (p.getSampleRate() > 0.0 ? p.getSampleRate() : 48000.0)
+    {
+        buffer.setSize (juce::jmax (2, p.getTotalNumInputChannels(), p.getTotalNumOutputChannels()), 512);
+        p.prepareToPlay (rate, buffer.getNumSamples());
+    }
+
+    void play (double seconds)
+    {
+        for (int blocks = juce::jmax (1, juce::roundToInt (seconds * rate / buffer.getNumSamples())); --blocks >= 0;)
+        {
+            buffer.clear();
+            for (int i = 0; i < buffer.getNumSamples(); ++i)
+            {
+                const double t = time, beat = std::fmod (t, 0.5), note = std::fmod (t, 1.7);
+                const double pitch = 220.0 * std::pow (2.0, std::floor (std::fmod (t / 0.425, 4.0)) * 2.0 / 12.0) * (1.0 + 0.012 * std::sin (t * 34.0));
+                voice = std::fmod (voice + pitch / rate, 1.0);
+                double x = 0.55 * std::sin (6.2832 * (52.0 * beat + 6.0 * (1.0 - std::exp (-beat * 40.0)))) * std::exp (-beat * 9.0);
+                const double hiss = random.nextDouble() * 2.0 - 1.0;
+                x += std::fmod (t, 1.0) >= 0.5 ? 0.35 * hiss * std::exp (-beat * 18.0) : 0.0;
+                for (int k = 1; k < 24; ++k) x += note < 1.4 ? 0.16 / k * (k % 5 == 3 ? 1.8 : 1.0) * std::sin (6.2832 * k * voice) : 0.0;
+                x += 0.12 * std::sin (6.2832 * 73.4 * t) + 0.012 * hiss;
+                for (int c = 0; c < buffer.getNumChannels(); ++c) buffer.setSample (c, i, (float) (0.6 * x));
+                time += 1.0 / rate;
+            }
+            midi.clear();
+            proc.processBlock (buffer, midi);
+        }
+    }
+
+    ProcessorBase& proc;
+    double rate, time = 0.0, voice = 0.0;
+    juce::AudioBuffer<float> buffer;
+    juce::MidiBuffer midi;
+    juce::Random random { 5 };
+};
 
 inline void checkCard (ProcessorBase& p, const std::function<void (bool, const juce::String&)>& report)
 {
@@ -104,48 +187,24 @@ inline void checkCard (ProcessorBase& p, const std::function<void (bool, const j
             registry.setBypass (i, before == 1);
             report (before >= 0 && after == 1 - before && registry.getBypass (i) == before, "card: the power button bypasses");
         }
-}
 
-/** Every size on one sheet, at 2x. */
-inline void shootCard (ProcessorBase& p, const juce::File& file, const std::function<void()>& feed = {})
-{
-    const auto& t = Theme::get();
-    const auto info = p.getCard();
-    const auto glyph = juce::Drawable::parseSVGPath (info.glyph);
-    juce::Image sheet (juce::Image::ARGB, 2 * 1212, 2 * 336, true);
-    juce::Graphics g (sheet);
-    g.addTransform (juce::AffineTransform::scale (2.0f));
-    g.fillAll (t.bg0);
-    int x = 12, y = 12;
-    for (auto& s : cardSizes())
+    if (const auto folder = juce::SystemStats::getEnvironmentVariable ("ST_CARD_SHOTS", {}); folder.isNotEmpty())
     {
-        auto strip = p.createStripView();
-        auto* card = dynamic_cast<CardView*> (strip.get());
-        if (card == nullptr) return;
-        card->setSize (s.getWidth(), s.getHeight());
-        runCard (*card, 40, feed);
-        if (s.getHeight() == CardView::openHeight && y < 100) { x = 12; y = 160; }
-        const auto r = s.withPosition (x, y).toFloat();
-        {
-            const juce::Graphics::ScopedSaveState state (g);
-            juce::Path shape;
-            shape.addRoundedRectangle (r, 12.0f);
-            g.reduceClipRegion (shape);
-            g.setGradientFill (juce::ColourGradient (t.bg1.interpolatedWith (t.displayTop, 0.75f), 0.0f, r.getY(), t.bg1, 0.0f, r.getBottom(), false));
-            g.fillRect (r);
-            g.addTransform (juce::AffineTransform::translation (r.getPosition()));
-            card->paintEntireComponent (g, true);
-        }
-        g.setColour (juce::Colours::white.withAlpha (0.12f));
-        g.drawRoundedRectangle (r.reduced (0.5f), 11.5f, 1.0f);
-        card::glyph (g, glyph, { r.getX() + 9.0f, r.getY() + 7.0f, 16.0f, 16.0f }, t.silkMark);
-        g.setFont (fonts::semibold (12.0f));
-        g.drawText (info.name, juce::Rectangle<float> (r.getX() + 30.0f, r.getY() + 6.0f, 80.0f, 18.0f), juce::Justification::centredLeft, false);
-        x += s.getWidth() + 14;
+        juce::MemoryBlock state;
+        p.getStateInformation (state);
+        CardSound sound (p);
+        sound.play (3.0);
+        auto shoot = [&] (const juce::String& name) { shootCard (p, juce::File (folder).getChildFile (info.name + " " + name + ".png"), [&sound] { sound.play (1.0 / 30.0); }); };
+        shoot ("0");
+        const int n = (int) p.presets.getPresets().size();
+        for (int i = 1; i <= 3; ++i)
+            if (const int preset = i * n / 4; preset > 0 && preset < n)
+            {
+                p.presets.loadPreset (preset);
+                sound.play (3.0);
+                shoot (juce::String (i));
+            }
+        p.setStateInformation (state.getData(), (int) state.getSize());
     }
-    file.getParentDirectory().createDirectory();
-    file.deleteFile();
-    juce::FileOutputStream out (file);
-    juce::PNGImageFormat().writeImageToStream (sheet, out);
 }
 } // namespace st::testing

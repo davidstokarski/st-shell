@@ -99,15 +99,38 @@ Listeners get `instancesChanged()` (async) and `instanceRemoved (uid, local)` sy
 before the instance is destroyed — drop it and never call into it again.
 
 **Multiview** (`st::MultiView`): a full-editor overlay with one row per track (grouped by the host's track name;
-Logic sends it to AUs as the context name) and every ST plug-in on that track as a module side by side,
-`Options::leftmostKind` first (ST EQ and ST Sat use "ST EQ"). `Options::requiredKind` shows only tracks that have a
-module of that kind (with every other ST plug-in on them), `Options::orderFor` sorts rows by a key of this binary's
-instances, `Options::title` names the view (ST DC: "Drum Multiview", only drum tracks, in kit order). Modules come from
-`ProcessorBase::createStripView()` / `getStripWidth (height)`. A module of this binary is the real component; a
-module of another binary is a remote view: its owner renders it off screen into pixels and gets mouse events
-forwarded (no keyboard, menus open natively at the mouse). So keep strip views to knobs / displays / small
-self-handling switches, and never capture the mouse. Hover grows a row; zoom, search, pins, track list,
-sideways scrolling, `Options::glowFor` for a red module glow. **Pins are shared** by every ST plug-in in the process
+Logic sends it to AUs as the context name) and every ST plug-in on that track as a card in it, `Options::leftmostKind`
+first (ST EQ and ST Sat use "ST EQ"). `Options::requiredKind` shows only tracks that have a card of that kind (with every
+other ST plug-in on them), `Options::orderFor` sorts rows by a key of this binary's instances, `Options::title` names the
+view (ST DC: "Drum Multiview", only drum tracks, in kit order), `Options::glowFor` gives a card a red glow. The cards share
+the width of their row by `getStripWidth (height)`; with many of them, or with "Small" in the header, they are small ones.
+A closed card is a picture, only its power button works; a click opens it (`openCard (uid, animate)`): it widens to the
+full card, the others on the track fold to tabs, and a click beside it or Esc closes it. The search looks through track
+names, plug-in names and the words of `getCard()`. The track list on the right scrolls along, and the window over it
+covers exactly the rows on screen; it can be dragged.
+
+A plug-in brings a card with four overrides of `ProcessorBase`:
+
+| | |
+|---|---|
+| `getCard()` | name, glyph (SVG path in an 18 x 18 box) and more words for the search (style, key, ...) |
+| `getCardBypass()` | the parameter behind the power button; nullptr hides the button |
+| `createStripView()` | the card, an `st::CardView` |
+| `getStripWidth (height)` | `st::CardView::widthFor (height, weight, knobs)`; weight 1 = an ordinary card |
+
+`st::CardView` (`ui/CardView.h`) draws the frame, name, power button, the heading (a chip with a menu or a toggle, and a
+word beside it) and the knobs, and handles the mouse. The plug-in's class gives it `paintPicture (g, area, mode)` for the
+three modes `small`, `normal` and `open`, `advance (dt)` (true when the picture has changed), `getHeading()`,
+`getKnobs()` and, for things to drag or click in the picture of an open card, `getHandles (picture)`. The helpers in
+`st::card::` draw what the family's cards share: frequency grid, curves and fills, pills, rings, text, and `Spectrum` /
+`History` for live sound. Tests: `<st_shell/testing/st_cards.h>` has `checkCard (processor, report)` (every size, knobs,
+handles, power button) and `shootCard (processor, file)` (a sheet with every size).
+
+A card of this binary is the real component; a card of another binary is a remote view: its owner renders it off screen
+into pixels and gets mouse events forwarded (no keyboard, menus open natively at the mouse). So never capture the mouse in
+a card. A plug-in built with an older shell shows its old module, without a name for the tab or a power button here.
+
+**Pins are shared** by every ST plug-in in the process
 (`InstanceRegistry::get/isRowPinned / setRowPinned / unpinRows`, a second plain-C structure `st::shared::Pins` next to
 the registry): pin a track in any plug-in's multiview and it's pinned in all of them. With `requiredKind`, a pinned
 track without that kind isn't shown (it stays pinned for the others) and "Unpin All" unpins only the rows shown.
