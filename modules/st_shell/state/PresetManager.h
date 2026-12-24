@@ -48,7 +48,11 @@ public:
     bool saveUserPreset (const juce::String& name, const juce::String& category = {});
     bool deleteUserPreset (int index);
 
+    /** Message thread (ProcessorBase::getProgramName() has it for any), also while a host restores a session on another one.
+        Copies the state: for painting and menus, not for every frame. */
     juce::String getCurrentName() const;
+    /** The name of the preset that a state came from. */
+    static juce::String getNameIn (const juce::ValueTree& state);
     int getCurrentIndex() const noexcept { return currentIndex; }
     /** True when parameters differ from the last loaded/saved preset. Cheap enough for a UI timer. */
     bool isModified() const;

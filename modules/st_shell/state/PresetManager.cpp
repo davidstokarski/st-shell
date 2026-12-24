@@ -158,7 +158,7 @@ juce::ValueTree PresetManager::readFile (const juce::File& f, juce::String* name
 
 void PresetManager::applyState (const juce::ValueTree& state, const juce::String& name, int index)
 {
-    if (! state.isValid() || ! state.hasType (apvts.state.getType()))
+    if (! state.isValid() || ! state.hasType (defaultState.getType()))
         return;
 
     // Start from defaults so presets saved by older versions get sane values for new parameters.
@@ -280,7 +280,13 @@ bool PresetManager::deleteUserPreset (int index)
 
 juce::String PresetManager::getCurrentName() const
 {
-    return apvts.state.getProperty (presetNameId, "Init").toString();
+    // from a copy, which JUCE makes under its lock: a host may be replacing the state on another thread
+    return getNameIn (apvts.copyState());
+}
+
+juce::String PresetManager::getNameIn (const juce::ValueTree& state)
+{
+    return state.getProperty (presetNameId, "Init").toString();
 }
 
 void PresetManager::takeSnapshot()
@@ -308,8 +314,9 @@ bool PresetManager::isModified() const
 
 void PresetManager::sessionRestored()
 {
-    currentIndex = (int) apvts.state.getProperty (presetIndexId, -1);
-    const auto name = getCurrentName();
+    const auto state = apvts.copyState();      // (one copy: index and name of the same session)
+    currentIndex = (int) state.getProperty (presetIndexId, -1);
+    const auto name = getNameIn (state);
 
     // Indices of user presets can shift between sessions; resolve by name when needed.
     if (! juce::isPositiveAndBelow (currentIndex, (int) presets.size()) || presets[(size_t) currentIndex].name != name)

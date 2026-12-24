@@ -1,6 +1,8 @@
 namespace st
 {
 
+static const juce::Identifier stateType ("STATE");
+
 /** What a session holds besides the parameters' values, copied after every change by the thread that makes it. A host that saves on
     a thread of its own gets these copies, which nobody changes any more, and the values from the parameters themselves: it neither
     reads trees while they are edited nor writes late values, and undo steps, from its thread. */
@@ -30,6 +32,7 @@ public:
         return xml;
     }
     std::unique_ptr<juce::XmlElement> createWindowXml() const { return window.get().createXml(); }
+    juce::String getPresetName() const { return PresetManager::getNameIn (state.get()); }
 
 private:
     /** A copy of a tree without the children that are parameters' values. */
@@ -72,13 +75,13 @@ private:
 ProcessorBase::ProcessorBase (const BusesProperties& buses, juce::AudioProcessorValueTreeState::ParameterLayout layout,
                               const juce::String& companyName)
     : AudioProcessor (buses),
-      apvts (*this, &undoManager, "STATE", std::move (layout)),
+      apvts (*this, &undoManager, stateType, std::move (layout)),
       presets (apvts, companyName, JucePlugin_Name),
       ab (apvts)
 {
     presets.onPresetLoaded = [this]
     {
-        undoManager.clearUndoHistory();
+        clearUndoHistory();
         stateRestored();
     };
     undoManager.takeValues = [this] { apvts.copyState(); };
@@ -147,6 +150,17 @@ bool ProcessorBase::isBusesLayoutSupported (const BusesLayout& layouts) const
     return in == out;
 }
 
+const juce::String ProcessorBase::getProgramName (int)
+{
+    return juce::MessageManager::existsAndIsCurrentThread() ? presets.getCurrentName() : savedParts->getPresetName();
+}
+
+void ProcessorBase::clearUndoHistory()
+{
+    // The state replaced by itself: nothing changes, but JUCE clears the history under the lock that a restoring thread holds.
+    apvts.replaceState (apvts.state);
+}
+
 void ProcessorBase::getStateInformation (juce::MemoryBlock& dest)
 {
     juce::XmlElement root ("STPluginState");
@@ -167,7 +181,7 @@ void ProcessorBase::setStateInformation (const void* data, int size)
     if (xml == nullptr || ! xml->hasTagName ("STPluginState"))
         return;
 
-    if (auto* s = xml->getChildByName (apvts.state.getType()))
+    if (auto* s = xml->getChildByName (stateType))
     {
         auto tree = juce::ValueTree::fromXml (*s);
         if (tree.isValid())
@@ -186,7 +200,7 @@ void ProcessorBase::setStateInformation (const void* data, int size)
         if (auto* p = safe.get())
         {
             p->presets.sessionRestored();
-            p->undoManager.clearUndoHistory();
+            p->clearUndoHistory();
             p->stateRestored();
         }
     });

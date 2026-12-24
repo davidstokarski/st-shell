@@ -1,18 +1,21 @@
 // ST Shell tests of what every plug-in shares around its sound: saving, undo, factory presets, the header, prompts, typed values
 // and eased values. Console app; exit code = number of failed checks.
-//   StShellTests [--only part,part]      parts: header save undo prompt typed presets eased
+//   StShellTests [--only part,part] [--seconds n]      parts: header save restore undo prompt typed presets eased
+//   (seconds: how long the restore test goes on, twice)
 
 #include <st_shell/st_shell.h>
 #include <st_shell/testing/st_gestures.h>
 #include <st_shell/testing/st_test_app.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <thread>
 
 namespace
 {
 int gChecks = 0, gFailures = 0;
+double gSeconds = 0.5;
 
 void check (bool ok, const juce::String& what)
 {
@@ -303,6 +306,79 @@ void testSaving()
         one.join();
         two.join();
         check (saves > 10 && broken == 0, juce::String (saves.load()) + " saves while the state was edited, " + juce::String (broken.load()) + " broken");
+    }
+}
+
+//==============================================================================
+/** Some hosts restore on a thread of their own while the window is open. What goes wrong there is a use of freed memory, which a
+    normal build may survive: run this one with address and thread sanitizers too (docs/QUALITY.md). */
+void testRestoring()
+{
+    std::printf ("Restoring on another thread\n");
+    struct Counting : Plugin
+    {
+        std::atomic<int> restored { 0 };
+        void stateRestored() override { restored.fetch_add (1, std::memory_order_relaxed); }     // (relaxed: it must not put the threads in order)
+    };
+    Counting p;
+    juce::MemoryBlock sessions[2];
+    for (int i = 0; i < 2; ++i)
+    {
+        p.presets.loadPreset (i + 1);
+        p.getStateInformation (sessions[i]);
+    }
+    const auto restore = [&] (int i) { p.setStateInformation (sessions[i].getData(), (int) sessions[i].getSize()); };
+    const auto isWrong = [] (const juce::String& name) { return name != "Loud" && name != "Dark"; };
+
+    for (const bool busy : { false, true })
+    {
+        const juce::String when = busy ? " (while the host saves and automates, and presets are loaded)" : "";
+        std::atomic<bool> stop { false };
+        std::atomic<int> wrong { 0 };
+        int restores = 0, loads = 0, reads = 0;
+        p.restored = 0;
+
+        std::thread host ([&]
+        {
+            juce::MemoryBlock saved;
+            for (; ! stop; ++restores)
+            {
+                while (restores > p.restored.load (std::memory_order_relaxed) + 100 && ! stop) std::this_thread::yield();   // the message thread keeps up
+                restore (restores % 2);
+                for (int i = 0; busy && i < 10; ++i)
+                {
+                    if (isWrong (p.getProgramName (0))) ++wrong;
+                    p.getStateInformation (saved);
+                }
+            }
+        });
+        std::thread automation ([&]
+        {
+            for (int i = 0; busy && ! stop; ++i)
+            {
+                p.set ("time", (float) (i % 10));
+                std::this_thread::sleep_for (std::chrono::microseconds (20));
+            }
+        });
+
+        const auto end = juce::Time::getMillisecondCounterHiRes() + gSeconds * 1000.0;
+        while (juce::Time::getMillisecondCounterHiRes() < end)
+        {
+            for (int i = 0; i < 200; ++i, ++reads)
+                if (isWrong (p.presets.getCurrentName())) ++wrong;
+            if (busy && p.presets.loadPreset (1 + loads % 2)) ++loads;
+            st::pumpMessages (0.001);
+        }
+        stop = true;
+        automation.join();
+        host.join();
+        std::thread ([&] { restore (1); ++restores; }).join();
+        for (int i = 0; i < 500 && p.restored < restores + loads; ++i) st::pumpMessages (0.01);
+
+        check (restores > 10 && reads > 10 && wrong == 0, juce::String (restores) + " restores, " + juce::String (reads) + " reads of the preset's name, " + juce::String (wrong.load()) + " wrong" + when);
+        check (p.restored == restores + loads, "the message thread hears of every one" + when);
+        check (p.presets.getCurrentName() == "Dark" && p.presets.getCurrentIndex() == 2, "the last session's preset is the current one" + when);
+        check (near (p.plain ("freq"), 200.0f, 0.01f) && ! p.undoManager.canUndo(), "its values are set, and there is nothing to undo" + when);
     }
 }
 
@@ -657,10 +733,13 @@ int main (int argc, char** argv)
     std::setvbuf (stdout, nullptr, _IONBF, 0);     // a crash still shows how far it got
     juce::StringArray only;
     for (int i = 1; i + 1 < argc; ++i)
+    {
         if (juce::String (argv[i]) == "--only") only.addTokens (argv[i + 1], ",", {});
+        if (juce::String (argv[i]) == "--seconds") gSeconds = juce::String (argv[i + 1]).getDoubleValue();
+    }
     {
         juce::ScopedJuceInitialiser_GUI juceInit;
-        const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "undo", testUndo }, { "prompt", testPrompt },
+        const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "restore", testRestoring }, { "undo", testUndo }, { "prompt", testPrompt },
                                                             { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased } };
         for (const auto& [name, test] : parts)
             if (only.isEmpty() || only.contains (name)) test();

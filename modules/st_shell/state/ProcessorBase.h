@@ -68,7 +68,8 @@ public:
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return presets.getCurrentName(); }
+    /** The preset's name. Any thread. */
+    const juce::String getProgramName (int) override;
     void changeProgramName (int, const juce::String&) override {}
 
     bool isBusesLayoutSupported (const BusesLayout&) const override;
@@ -117,6 +118,9 @@ protected:
     void prepareShell (double sampleRate);
 
 private:
+    /** A host restoring on a thread of its own clears the history too: undoManager.clearUndoHistory() could meet it, this can't. */
+    void clearUndoHistory();
+
     class SavedParts;
     std::unique_ptr<SavedParts> savedParts;      // (after the trees it listens to)
     int instanceNumber = 0;

@@ -8,6 +8,10 @@
   bounded output, no NaN/Inf, CPU print.
 - DSP unit tests for anything new (shell: `st_dsp_tests`, `StModTests`, `StReverbTests`). `StShellTests` covers what every
   plug-in shares around its sound: saving on any thread, undo, presets, header, prompts, typed values (`--only save,undo`).
+- State, presets or undo touched: the restore test under both sanitizers, each in a build folder of its own (nothing but the checks
+  in the output = clean): `cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DST_SHELL_BUILD_TESTS=ON
+  -DCMAKE_CXX_FLAGS=-fsanitize=address -DCMAKE_OBJCXX_FLAGS=-fsanitize=address -DCMAKE_C_FLAGS=-fsanitize=address`, then
+  `StShellTests --only restore --seconds 20`; the same with `thread`.
 - `auval -v aufx <PluginCode> StAu` → `AU VALIDATION SUCCEEDED`.
 - No allocation/locks on the audio thread (review the diff with that question in mind).
 - Latency reported to the host equals the engine's latency for every mode.

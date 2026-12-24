@@ -58,6 +58,9 @@ compiled, so **register new files in the aggregator** or they won't build. On Ap
   parameters' atomics and a copy of everything else that `ProcessorBase` renews with every change. So change `apvts.state` and
   `uiState` on the message thread, and what is in them is saved. A plug-in that overrides it to add something of its own must
   not flush or edit the trees there.
+- Some hosts restore on a thread of their own, too, with the window open. Only `apvts.copyState()` and `apvts.replaceState()` hold
+  JUCE's lock: a property read straight from `apvts.state`, or `undoManager.clearUndoHistory()`, can meet a tree or a history
+  that is just being freed. Read from a copy, as `PresetManager::getCurrentName()` does.
 - Values reach the state, and with it the undo history, a moment after the parameters. `undoManager.takeValues()` (or
   `apvts.copyState()`) writes them now, on the message thread; the controls do it at both ends of a gesture.
 
