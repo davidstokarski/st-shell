@@ -1598,6 +1598,34 @@ static void testAnalog()
     check (std::abs (toDb (second (0) / second (24000))) > 1.0, fmt ("tube: the second harmonic moves (%.1f dB at first, %.1f dB later)", toDb (second (0)), toDb (second (24000))));
 }
 
+//==============================================================================
+/** Typed values, as a host's own text entry gives them to the parsers. */
+void testParsers()
+{
+    std::printf ("\n[Parsers] typed values\n");
+    using namespace st::params;
+    struct Case { const char* text; float expected; };
+    auto all = [] (const char* name, auto&& parse, std::initializer_list<Case> cases)
+    {
+        for (const auto& c : cases)
+        {
+            const float v = parse (juce::String::fromUTF8 (c.text));
+            check (std::abs (v - c.expected) <= std::max (0.001f, std::abs (c.expected) * 1.0e-4f), fmt ("%s, \"%s\": %g, expected %g", name, c.text, v, c.expected));
+        }
+    };
+    // a comma before three digits groups in plain Hz and ms, but not after a 0, in kHz or in seconds
+    all ("Hz", parseHz, { { "1,5 kHz", 1500.0f }, { "1,234 kHz", 1234.0f }, { "0,125 kHz", 125.0f }, { "1,200 Hz", 1200.0f }, { "12,500", 12500.0f }, { "0,125", 0.125f },
+                          { "440,5 Hz", 440.5f }, { "1,250.5", 1250.5f }, { "1.250,5", 1250.5f }, { "1.5k", 1500.0f }, { "1.5 kHz", 1500.0f }, { "250", 250.0f }, { "2k", 2000.0f },
+                          { "A4", 440.0f }, { "C#3+13", 139.636f }, { "Bb2-20", 115.202f }, { "A4+12,5", 443.188f } });
+    all ("dB", parseDb, { { "-3,5", -3.5f }, { "3,5", 3.5f }, { "-3,5 dB", -3.5f }, { "\xe2\x88\x92" "7,5", -7.5f }, { "1,234", 1.234f }, { "0,5x", -6.0206f }, { "50,0%", -6.0206f },
+                          { "-6", -6.0f }, { "+3.5 dB", 3.5f }, { "2x", 6.0206f }, { "50%", -6.0206f }, { "-inf", -100.0f }, { "-inf dB", -100.0f } });
+
+    auto of = [] (const juce::AudioParameterFloatAttributes& a) { return a.getValueFromStringFunction(); };
+    all ("percent", of (percentAttributes (true)), { { "12,5", 12.5f }, { "-12,5%", -12.5f }, { "+7.5 %", 7.5f }, { "50%", 50.0f } });
+    all ("ms", of (msAttributes()), { { "12,5", 12.5f }, { "1,200 ms", 1200.0f }, { "0,125 ms", 0.125f }, { "1,5 s", 1500.0f }, { "1,250 s", 1250.0f }, { "1.5 s", 1500.0f }, { "20 ms", 20.0f } });
+    all ("ratio", of (ratioAttributes()), { { "2,5:1", 2.5f }, { "2,5", 2.5f }, { "4.5:1", 4.5f }, { "8", 8.0f }, { "inf", 100.0f } });
+}
+
 int main()
 {
     const auto t0 = std::chrono::steady_clock::now();
@@ -1616,6 +1644,7 @@ int main()
     testStft();
     testFastForms();
     testAnalog();
+    testParsers();
     benchmark();
 
     const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
