@@ -75,6 +75,7 @@ if ($Plugin -eq "") {
     if ($LASTEXITCODE -ne 0) { throw "The build failed" }
     $null = Run "ST DSP Tests" (Artefact $build "st_dsp_tests") @()
     $null = Run "ST Mod Tests" (Artefact $build "StModTests") @()
+    $null = Run "ST Shell Tests" (Artefact $build "StShellTests") @()
     $null = Run "ST Reverb Tests" (Artefact $build "StReverbTests") @()
 }
 else {

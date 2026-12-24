@@ -37,7 +37,8 @@
       - process() / isSilent(): audio thread.
     Denormals: process() installs juce::ScopedNoDenormals itself.
     Memory: everything allocated in prepare(); ~2.6 MB per instance at a 44.1/48 kHz base rate
-    (two slots), ~5.3 MB at 96 kHz (see getMemoryBytes()).
+    (two slots), ~5.3 MB at 96 kHz (see getMemoryBytes()): room for every type, since any may be asked for while it plays.
+    A plug-in that uses only some says so (setTypes()): with Room alone it is ~0.5 MB.
     CPU (Apple M3 Pro, one core, 48 kHz base): ~0.7 % per instance (0.9 % with rateFactor 4);
     roughly double while an old tail rings out after a Type change.
 */
@@ -69,6 +70,11 @@ public:
     ~Reverb();
     Reverb (const Reverb&) = delete;
     Reverb& operator= (const Reverb&) = delete;
+
+    /** The types this reverb will ever play, for plug-ins that don't offer them all: prepare() then takes only the memory that
+        these need, and with a single one no second engine to change over to. They sound the same. Counts from the next
+        prepare() on, so call it before. A type that isn't among them plays as the first one. Empty = all, as without a call. */
+    void setTypes (std::vector<Type>);
 
     /** processRate = the rate process() is called at; rateFactor = processRate / baseRate
         (1..8). The reverb core runs at the base rate. Allocates. */
@@ -114,10 +120,12 @@ private:
     void handleTypeChange() noexcept;
     void snapSmoothing() noexcept;
     void readTargets() noexcept;
+    Type wantedType() const noexcept;
 
     double processRate = 48000.0, baseRate = 48000.0;
     int rateFactor = 1, maxBlock = 0, maxBase = 0;
     bool prepared = false;
+    std::vector<Type> nextTypes, types;      // asked for and prepared; empty = all
 
     // Rate conversion: 8th-order Butterworth (4 biquads) down and up, stereo.
     std::array<Biquad, 4> downFilter, upFilter;

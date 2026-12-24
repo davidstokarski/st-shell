@@ -26,6 +26,7 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 // Order matters: lower layers first.

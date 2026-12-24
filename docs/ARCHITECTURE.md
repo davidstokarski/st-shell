@@ -52,7 +52,14 @@ compiled, so **register new files in the aggregator** or they won't build. On Ap
 - Editor-only, session-scoped things (scale, selected band, open panels, analyser mode) go in `uiState`.
 - Presets: `.stpreset` XML in `~/Library/Audio/Presets/Stokarski Studios/<Product>/` (moved from the old "ST Audio" folder on first load). Factory presets are registered in code
   with `presets.addFactoryPreset (name, category, { { "paramId", plainValue }, ... })`; unspecified params use defaults.
+  All instances in the process share them in memory: never change a `Preset::state`, copy it.
 - Loading a preset/A-B/session calls `apvts.replaceState`; listen to state changes rather than caching values.
+- Hosts save on any thread. `getStateInformation` away from the message thread doesn't touch the live trees: it takes the
+  parameters' atomics and a copy of everything else that `ProcessorBase` renews with every change. So change `apvts.state` and
+  `uiState` on the message thread, and what is in them is saved. A plug-in that overrides it to add something of its own must
+  not flush or edit the trees there.
+- Values reach the state, and with it the undo history, a moment after the parameters. `undoManager.takeValues()` (or
+  `apvts.copyState()`) writes them now, on the message thread; the controls do it at both ends of a gesture.
 
 ## Editor pattern (`st::EditorBase`)
 

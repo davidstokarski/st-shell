@@ -4,6 +4,7 @@
 //                                 rate factors, stability, silence, CPU) and print tables
 //   StReverbTests --render <dir>  additionally write 24-bit WAVs of every type on a generated
 //                                 drum loop and a sustained chord, plus objective analysis
+//   StReverbTests --types         only the reverbs that play some of the types
 //   StReverbTests --quick         skip the long (60 s) stability runs
 //   StReverbTests --diag          ringing-metric diagnostics (peaks vs size / modulation)
 
@@ -978,6 +979,71 @@ void testTypeSwitchTail()
     check (after > before * 0.5, "old tail not chopped on type switch (>-6 dB 100 ms later at RT60 4 s)");
 }
 
+/** A reverb that says which types it plays takes less memory and sounds the same, to the last bit. */
+void testChosenTypes()
+{
+    std::printf ("\n[Chosen types] less memory, the same sound\n");
+    // everything at its longest, on the way there and back, and a change of type every 0.4 s
+    auto play = [] (std::vector<RType> chosen, std::vector<RType> played, double base, int R, size_t* memory)
+    {
+        Reverb rv;
+        rv.setTypes (chosen);
+        rv.prepare (base * R, R, 256);
+        *memory = rv.getMemoryBytes();
+        const size_t n = (size_t) (2.4 * base * R);
+        const auto noise = whiteNoise (n, 0.3f, 1);
+        rv.setParams (makeParams (played.front(), 1.0f, 0.2f, 5.0f, 0.3f));
+        rv.reset();
+        return runReverb (rv, noise, 256, [&] (int pos)
+        {
+            const double t = pos / (base * R);
+            const auto type = played[(size_t) (t / 0.4) % played.size()];
+            const bool longest = std::fmod (t, 1.6) > 0.5;
+            rv.setParams (makeParams (type, longest ? 20.0f : 1.0f, longest ? 1.0f : 0.0f, longest ? 250.0f : 5.0f, longest ? 1.0f : 0.3f));
+        });
+    };
+    auto same = [] (const Stereo& a, const Stereo& b) { return a.l == b.l && a.r == b.r && rms (a.l, a.l.size() / 2, a.l.size()) > 1.0e-4; };
+    auto megabytes = [] (size_t bytes) { return bytes / 1048576.0; };
+
+    for (auto [base, R] : { std::pair { 48000.0, 1 }, { 44100.0, 2 }, { 96000.0, 1 } })
+    {
+        std::string row = fmt ("  %.0f Hz x%d:", base, R);
+        size_t all = 0, some = 0;
+        for (auto t : kTypes)
+        {
+            const auto full = play ({}, { t }, base, R, &all), own = play ({ t }, { t }, base, R, &some);
+            check (same (full, own), fmt ("%s alone at %.0f Hz x%d sounds as before", typeName (t), base, R));
+            check (some < all * 6 / 10, fmt ("%s alone at %.0f Hz x%d takes %.2f MB of %.2f MB", typeName (t), base, R, megabytes (some), megabytes (all)));
+            row += fmt (" %s %.2f", typeName (t), megabytes (some));
+        }
+        const std::vector<RType> three { RType::room, RType::plate, RType::hall };
+        const auto full = play ({}, three, base, R, &all), own = play (three, three, base, R, &some);
+        check (same (full, own), fmt ("room, plate and hall at %.0f Hz x%d change over as before", base, R));
+        check (some < all, fmt ("room, plate and hall take %.2f MB of %.2f MB", megabytes (some), megabytes (all)));
+        std::printf ("%s, room + plate + hall %.2f, all %.2f MB\n", row.c_str(), megabytes (some), megabytes (all));
+    }
+
+    size_t bytes = 0, all = 0;
+    check (same (play ({ RType::plate }, { RType::hall, RType::bloom }, kBase, 1, &bytes), play ({ RType::plate }, { RType::plate }, kBase, 1, &bytes)),
+           "a type that was not named plays as the first");
+
+    // the choice counts from the next prepare(), and what is no longer needed is given back
+    Reverb rv;
+    rv.prepare (kBase, 1, 256);
+    all = rv.getMemoryBytes();
+    rv.setTypes ({ RType::room });
+    check (rv.getMemoryBytes() == all, "nothing moves before prepare()");
+    rv.setParams (makeParams (RType::cathedral, 20.0f, 1.0f, 250.0f, 1.0f));
+    rv.reset();
+    const auto noise = whiteNoise ((size_t) kBase, 0.3f, 1);
+    check (allFinite (runReverb (rv, noise, 256, [] (int) {})), "it still plays all it was prepared for");
+    rv.prepare (kBase, 1, 256);
+    check (rv.getMemoryBytes() < all / 4 && allFinite (runReverb (rv, noise, 256, [] (int) {})), "then the memory is given back");
+    rv.setTypes ({});
+    rv.prepare (kBase, 1, 256);
+    check (rv.getMemoryBytes() == all, "and all of them again");
+}
+
 //==============================================================================
 // Render + objective listen-check
 //==============================================================================
@@ -1072,7 +1138,10 @@ int main (int argc, char** argv)
 
     for (int i = 1; i < argc; ++i)
         if (std::strcmp (argv[i], "--diag") == 0) { diagRinging(); return 0; }
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp (argv[i], "--types") == 0) { testChosenTypes(); std::printf ("\n%d checks, %d failures\n", gChecks, gFailures); return gFailures; }
     std::printf ("ST Reverb tests\n");
+    testChosenTypes();
     testRt60();
     testRt60Broadband();
     testCharacter();

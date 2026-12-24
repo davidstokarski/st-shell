@@ -53,6 +53,34 @@ add_custom_target(run_st_mod_tests
     COMMENT "Running ST modulation tests")
 
 # ---------------------------------------------------------------------------
+# Shell tests: saving, undo, factory presets, header, prompts, typed and eased values. Separate console app.
+juce_add_console_app(StShellTests PRODUCT_NAME "ST Shell Tests")
+
+target_sources(StShellTests PRIVATE ShellTests.cpp)
+target_compile_features(StShellTests PRIVATE cxx_std_20)
+
+target_compile_definitions(StShellTests PRIVATE
+    JUCE_MODAL_LOOPS_PERMITTED=1
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_STANDALONE_APPLICATION=1)
+
+target_link_libraries(StShellTests
+    PRIVATE
+        st::st_shell
+        st_shell_resources
+        juce::juce_dsp
+        juce::juce_audio_utils
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+
+add_custom_target(run_st_shell_tests
+    COMMAND StShellTests
+    DEPENDS StShellTests
+    COMMENT "Running ST shell tests")
+
+# ---------------------------------------------------------------------------
 # Reverb tests (st::dsp::Reverb). Separate console app; `StReverbTests --render <dir>` writes WAVs.
 juce_add_console_app(StReverbTests PRODUCT_NAME "ST Reverb Tests")
 

@@ -16,6 +16,32 @@ static void keepCurrentValues (juce::ValueTree& target, juce::AudioProcessorValu
     }
 }
 
+//==============================================================================
+juce::ValueTree PresetManager::SharedStates::share (const juce::ValueTree& own)
+{
+    const juce::ScopedLock sl (lock);
+    const auto name = own[presetNameId];
+    for (const auto& s : states)
+        if (s[presetNameId] == name && s.isEquivalentTo (own)) return s;
+    states.push_back (own);
+    return own;
+}
+
+juce::ValueTree PresetManager::SharedStates::find (const juce::ValueTree& defaults, const juce::String& name, const Values& values) const
+{
+    const juce::ScopedLock sl (lock);
+    for (const auto& m : made)
+        if (m.name == name && m.defaults == defaults && m.values == values) return m.state;
+    return {};
+}
+
+void PresetManager::SharedStates::add (const juce::ValueTree& defaults, const juce::String& name, const Values& values, const juce::ValueTree& state)
+{
+    const juce::ScopedLock sl (lock);
+    made.push_back ({ defaults, name, values, state });
+}
+
+//==============================================================================
 PresetManager::PresetManager (juce::AudioProcessorValueTreeState& s, const juce::String& company, const juce::String& productName)
     : apvts (s), product (productName)
 {
@@ -30,12 +56,13 @@ PresetManager::PresetManager (juce::AudioProcessorValueTreeState& s, const juce:
 
     defaultState = apvts.copyState();
     defaultState.setProperty (presetNameId, "Init", nullptr);
+    defaultState = shared->share (defaultState);
 
     Preset init;
     init.name = "Init";
     init.category = "Factory";
     init.isFactory = true;
-    init.state = defaultState.createCopy();
+    init.state = defaultState;
     presets.push_back (init);
     numFactory = 1;
 
@@ -54,20 +81,26 @@ void PresetManager::addFactoryPreset (const juce::String& name, const juce::Stri
                                       const std::vector<std::pair<juce::String, float>>& values,
                                       std::function<void (juce::ValueTree&)> customise)
 {
-    auto state = defaultState.createCopy();
-
-    for (auto& [id, value] : values)
+    // (what `customise` does can only be seen by doing it)
+    auto state = customise ? juce::ValueTree() : shared->find (defaultState, name, values);
+    if (! state.isValid())
     {
-        auto child = state.getChildWithProperty ("id", id);
-        jassert (child.isValid()); // unknown parameter id in factory preset
-        if (child.isValid())
-            child.setProperty ("value", value, nullptr);
+        state = defaultState.createCopy();
+        for (auto& [id, value] : values)
+        {
+            auto child = state.getChildWithProperty ("id", id);
+            jassert (child.isValid()); // unknown parameter id in factory preset
+            if (child.isValid())
+                child.setProperty ("value", value, nullptr);
+        }
+
+        if (customise)
+            customise (state);
+
+        state.setProperty (presetNameId, name, nullptr);
+        state = shared->share (state);
+        if (! customise) shared->add (defaultState, name, values, state);
     }
-
-    if (customise)
-        customise (state);
-
-    state.setProperty (presetNameId, name, nullptr);
 
     Preset p;
     p.name = name;

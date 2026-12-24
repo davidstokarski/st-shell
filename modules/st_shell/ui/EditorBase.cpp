@@ -64,6 +64,13 @@ void TextPrompt::mouseDown (const juce::MouseEvent& e)
         close (false);
 }
 
+bool TextPrompt::keyPressed (const juce::KeyPress& key)
+{
+    if (key != juce::KeyPress::escapeKey) return false;
+    close (false);
+    return true;
+}
+
 void TextPrompt::close (bool accept)
 {
     const auto text = editor.getText();

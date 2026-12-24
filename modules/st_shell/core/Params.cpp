@@ -38,10 +38,72 @@ juce::String formatRatio (float r)
     return juce::String (r, r < 10.0f ? 1 : 0) + ":1";
 }
 
+//==============================================================================
+static const char* const digits = "0123456789";
+
+/** One number: digits with points and commas between them. */
+static juce::String plainNumber (const juce::String& n, LoneComma lone)
+{
+    const int comma = n.lastIndexOfChar (','), point = n.lastIndexOfChar ('.');
+    if (comma < 0) return n;
+    if (point >= 0)      // both: the last one is the decimal mark
+    {
+        const int mark = juce::jmax (comma, point);
+        return n.substring (0, mark).removeCharacters (".,") + "." + n.substring (mark + 1);
+    }
+    if (n.indexOfChar (',') != comma) return n.removeCharacters (",");
+    if (comma >= 1 && comma <= 3 && n.length() - comma == 4 && n[0] != '0')
+    {
+        if (lone == LoneComma::leave) return n;
+        if (lone == LoneComma::group) return n.removeCharacters (",");
+    }
+    return n.replaceCharacter (',', '.');
+}
+
+juce::String plainNumbers (const juce::String& text, LoneComma lone)
+{
+    const int length = text.length();
+    auto digit = [&] (int i) { return i < length && text[i] >= '0' && text[i] <= '9'; };
+    auto mark  = [&] (int i) { return i < length && (text[i] == '.' || text[i] == ',') && digit (i + 1); };
+    juce::String out;
+    for (int i = 0; i < length;)
+    {
+        int end = i;
+        while (digit (end) || mark (end)) ++end;
+        if (end > i) out << plainNumber (text.substring (i, end), lone);
+        else         out << juce::String::charToString (text[end] == 0x2212 ? (juce::juce_wchar) '-' : text[end]);
+        i = juce::jmax (end, i + 1);
+    }
+    return out;
+}
+
+std::optional<float> readValue (const juce::RangedAudioParameter& p, const juce::String& typed)
+{
+    const auto text = typed.trim();
+    if (text.isEmpty()) return {};
+    const auto* list = dynamic_cast<const juce::AudioParameterChoice*> (&p);
+    if (list != nullptr)
+        for (int i = 0; i < list->choices.size(); ++i)
+            if (list->choices[i].equalsIgnoreCase (text)) return p.convertTo0to1 ((float) i);
+
+    const float v = p.getValueForText (list != nullptr ? text : plainNumbers (text, LoneComma::leave));
+    if (! std::isfinite (v)) return {};
+    const float value = juce::jlimit (0.0f, 1.0f, v);
+    if (list == nullptr && text.containsAnyOf (digits)) return value;
+
+    // A word. A parser makes something of any text, mostly 0: it knows this one if that is not what it makes of nonsense, or if
+    // the parameter itself writes the value so.
+    if (list == nullptr && ! juce::exactlyEqual (v, p.getValueForText ("?"))) return value;
+    const auto own = p.getText (value, 64).trim();
+    if (own.isNotEmpty() && (own.equalsIgnoreCase (text) || (own + p.getLabel()).equalsIgnoreCase (text.removeCharacters (" ")))) return value;
+    return {};
+}
+
 float parseHz (const juce::String& text)
 {
     auto t = text.trim().toLowerCase().removeCharacters (" ");
     if (t.isEmpty()) return 0.0f;
+    t = plainNumbers (t, t.containsChar ('k') ? LoneComma::decimal : LoneComma::group);
 
     // note names (A4 = 440 Hz), optional cents: "C#3", "Bb2-20", "a4+13"
     if (t[0] >= 'a' && t[0] <= 'g')
@@ -70,8 +132,9 @@ float parseHz (const juce::String& text)
 
 float parseDb (const juce::String& text)
 {
-    auto t = text.trim().toLowerCase().removeCharacters (" ");
+    const auto t = plainNumbers (text.trim().toLowerCase().removeCharacters (" "));
     if (t.startsWith ("-inf")) return -100.0f;
+    if (! t.containsAnyOf (digits)) return 0.0f;     // ("max" is no ratio)
     const float v = t.retainCharacters ("-+.0123456789").getFloatValue();
     // amplitude ratios: "2x" = +6 dB, "0.5x" = -6 dB, "50%" = -6 dB
     if (t.endsWithChar ('x') || t.endsWithChar ('%'))
@@ -102,7 +165,7 @@ juce::AudioParameterFloatAttributes percentAttributes (bool bipolar)
 {
     return juce::AudioParameterFloatAttributes()
         .withStringFromValueFunction ([bipolar] (float v, int) { return formatPercent (v, bipolar); })
-        .withValueFromStringFunction ([] (const juce::String& s) { return s.retainCharacters ("-+.0123456789").getFloatValue(); })
+        .withValueFromStringFunction ([] (const juce::String& s) { return plainNumbers (s).retainCharacters ("-+.0123456789").getFloatValue(); })
         .withLabel ("%");
 }
 
@@ -112,10 +175,10 @@ juce::AudioParameterFloatAttributes msAttributes()
         .withStringFromValueFunction ([] (float v, int) { return formatMs (v); })
         .withValueFromStringFunction ([] (const juce::String& s)
         {
-            auto t = s.trim().toLowerCase();
-            float v = t.retainCharacters ("-.0123456789").getFloatValue();
-            if (t.endsWith ("s") && ! t.endsWith ("ms")) v *= 1000.0f;
-            return v;
+            const auto t = s.trim().toLowerCase();
+            const bool seconds = t.endsWith ("s") && ! t.endsWith ("ms");
+            const float v = plainNumbers (t, seconds ? LoneComma::decimal : LoneComma::group).retainCharacters ("-.0123456789").getFloatValue();
+            return seconds ? v * 1000.0f : v;
         })
         .withLabel ("ms");
 }
@@ -127,7 +190,7 @@ juce::AudioParameterFloatAttributes ratioAttributes()
         .withValueFromStringFunction ([] (const juce::String& s)
         {
             if (s.containsIgnoreCase ("inf") || s.contains (juce::CharPointer_UTF8 ("\xe2\x88\x9e"))) return 100.0f;
-            return s.upToFirstOccurrenceOf (":", false, false).getFloatValue();
+            return plainNumbers (s.upToFirstOccurrenceOf (":", false, false)).getFloatValue();
         });
 }
 

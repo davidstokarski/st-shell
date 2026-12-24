@@ -11,12 +11,14 @@ struct Animated
     void snap (float v) noexcept { current = target = v; }
     void setTarget (float v) noexcept { target = v; }
 
-    /** Advances by dt seconds; `speed` ~ 1/time-constant. Returns true while still moving. */
+    /** Advances by dt seconds; `speed` ~ 1/time-constant. Returns true while still moving, for every move that can be seen: what
+        was painted last is the end. (Then it rests exactly on the target, a last bit of the way too small to see.) */
     bool tick (double dt, float speed = 14.0f) noexcept
     {
-        const float k = 1.0f - std::exp (-speed * (float) dt);
-        current += (target - current) * k;
-        if (std::abs (target - current) < 1.0e-4f) { current = target; return false; }
+        // of a large value, a position in pixels say, the last bit can be less than a float can go
+        const float nothing = juce::jmax (1.0e-4f, 1.0e-5f * std::abs (target));
+        if (std::abs (target - current) < nothing) { current = target; return false; }
+        current += (target - current) * (1.0f - std::exp (-speed * (float) dt));
         return true;
     }
 

@@ -129,7 +129,6 @@ private:
     void beginZone (Zone);
     void endZone (Zone);
     void endWheel();
-    std::unique_ptr<juce::TextEditor> entry;
     void showEntry (Zone);
 
     // ruler maths

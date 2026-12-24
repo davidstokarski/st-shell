@@ -43,7 +43,7 @@ namespace
                 const int decimals = v < 0.1f ? 3 : (v < 10.0f ? 2 : 1);
                 return juce::String (v, decimals) + " Hz";
             })
-            .withValueFromStringFunction ([] (const juce::String& s) { return s.retainCharacters ("-.0123456789").getFloatValue(); })
+            .withValueFromStringFunction ([] (const juce::String& s) { return params::plainNumbers (s).retainCharacters ("-.0123456789").getFloatValue(); })
             .withLabel ("Hz");
     }
 
@@ -51,7 +51,7 @@ namespace
     {
         return juce::AudioParameterFloatAttributes()
             .withStringFromValueFunction ([] (float v, int) { return juce::String (juce::roundToInt (v)) + juce::String (juce::CharPointer_UTF8 ("\xc2\xb0")); })
-            .withValueFromStringFunction ([] (const juce::String& s) { return s.retainCharacters ("-.0123456789").getFloatValue(); })
+            .withValueFromStringFunction ([] (const juce::String& s) { return params::plainNumbers (s).retainCharacters ("-.0123456789").getFloatValue(); })
             .withLabel (juce::String (juce::CharPointer_UTF8 ("\xc2\xb0")));
     }
 }

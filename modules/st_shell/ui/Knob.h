@@ -5,21 +5,36 @@ namespace st
 
 // st::ModulationDisplay (what a knob shows for modulation) lives in mod/ModTypes.h.
 
-/** A small text field opened over a control to type its value. Return or a click elsewhere applies, Escape cancels.
-    Keep it as a member of the control it belongs to. */
+/** A small text field opened over a control to type its value. Return or a click anywhere else applies, Escape cancels; a text
+    that was not touched changes nothing. One field is open at a time. Keep it as a member of the control it belongs to. */
 class ValueEntry
 {
 public:
-    void open (juce::Component& owner, juce::Rectangle<int> area, const juce::String& text, std::function<void (const juce::String&)> apply);
-    bool isOpen() const noexcept { return editor != nullptr; }
+    /** `apply` gets what was typed; params::readValue says what it means. The field can be dressed differently after this. */
+    juce::TextEditor& open (juce::Component& owner, juce::Rectangle<int> area, const juce::String& text, std::function<void (const juce::String&)> apply);
+    bool isOpen() const noexcept;
     /** Takes the field away at once; a text that was typed in it still counts. For the start of another gesture. */
     void close();
+    /** The same for whichever field is open, except one over `notOf`: what was typed there becomes an undo step before the next
+        gesture begins one. */
+    static void closeAny (const juce::Component* notOf = nullptr);
 
 private:
-    std::unique_ptr<juce::TextEditor> editor;
-    juce::String before;
-    std::function<void (const juce::String&)> onApply;
+    struct Field;
+    std::shared_ptr<Field> field;
 };
+
+/** The gestures of a control on a parameter. Each is one undo step, named after the parameter and its new value ("Threshold
+    -6.00 dB"), and with the processor's own history (StateUndoManager) it is in there as soon as it ends. `undo` may be null. */
+namespace gesture
+{
+    void begin (juce::ParameterAttachment&, juce::UndoManager* undo);
+    void end (juce::RangedAudioParameter&, juce::ParameterAttachment&, juce::UndoManager* undo);
+    /** A whole gesture to a value (0..1). Without a change, or when it is not a number, nothing happens and no step begins. */
+    bool set (juce::RangedAudioParameter&, juce::ParameterAttachment&, juce::UndoManager* undo, float normalised);
+    /** Writes what changed into the history and names the step. */
+    void nameStep (juce::RangedAudioParameter&, juce::UndoManager* undo);
+}
 
 /** Base for controls bound directly to a host parameter (gestures, undo, host context menu). */
 class ParameterControl : public juce::Component, public juce::SettableTooltipClient
@@ -55,7 +70,7 @@ protected:
                              std::function<void (juce::PopupMenu&)> extend, std::function<void()> reset);
 
     virtual void valueChanged() { repaint(); }
-    /** Names the undo step of the edit that just ended after the parameter and its new value (undo history list). */
+    /** Writes the edit that just ended into the undo history and names the step after the parameter and its new value. */
     void nameUndoStep();
     void nameUndoStep (juce::RangedAudioParameter&);
 
@@ -222,13 +237,10 @@ private:
     ModulationDisplay modState;
     bool modDropHover = false, modDropHint = false;
     juce::Colour modDropColour;
-    std::unique_ptr<juce::TextEditor> textEntry;
-    juce::String textBefore;
     double lastWheel = 0.0;                            // ms: when the wheel last turned it
-    void closeTextEntry();
 
     // Look::dial
-    bool hasRimCentre = false, centreReadout = false, rimDropHover = false, rimDropHint = false, textEntryForRim = false;
+    bool hasRimCentre = false, centreReadout = false, rimDropHover = false, rimDropHint = false;
     float rimCentre = 0.0f, captionOverlap = 0.0f, dialSize = 0.0f;
     Binding rimBinding;
     ModulationDisplay rimModState;

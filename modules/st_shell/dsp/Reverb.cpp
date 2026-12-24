@@ -267,6 +267,12 @@ inline ToneSettings toneFor (const TypeDef& d, float tone, double fs) noexcept
     t.bassRatio = std::clamp (d.bassRatio * std::exp2 (-0.15f * tone), 0.5f, 1.6f);
     return t;
 }
+/** A cleared buffer that holds no more than it has to, also when it was larger before. */
+static void fit (std::vector<float>& v, size_t n)
+{
+    if (v.capacity() == n) v.assign (n, 0.0f);
+    else v = std::vector<float> (n, 0.0f);
+}
 } // namespace reverb_detail
 
 using namespace reverb_detail;
@@ -346,13 +352,23 @@ struct Reverb::Slot
     bool fresh = true, justConfigured = true;
 
     //--------------------------------------------------------------------------
-    void allocate (double sampleRate)
+    /** Room for the longest of these types; without any the slot stays empty and is never used. */
+    void allocate (double sampleRate, const std::vector<Reverb::Type>& played)
     {
         fs = sampleRate;
-        float maxLine[kLines] {}, maxAp = 0, maxDiff = 0, maxSpring = 0, maxMod = 0;
-        for (int t = 0; t < Reverb::kNumTypes; ++t)
+        lowCut.prepare (fs, 2);
+        highCut.prepare (fs, 2);
+        springBandLimit.prepare (fs, 2);
+        if (played.empty())
         {
-            const auto& d = typeDef ((Reverb::Type) t);
+            for (auto* v : { &lineBuf, &apBuf, &diffBuf, &erBuf, &springLine, &springRing }) fit (*v, 0);
+            return;
+        }
+
+        float maxLine[kLines] {}, maxAp = 0, maxDiff = 0, maxSpring = 0, maxMod = 0;
+        for (const auto t : played)
+        {
+            const auto& d = typeDef (t);
             const float up = std::exp2 (d.sizeOctUp) * d.maxStretch;
             if (d.spring)
                 maxSpring = std::max (maxSpring, d.lineMaxMs * up);
@@ -374,31 +390,28 @@ struct Reverb::Slot
             largest = std::max (largest, size);
         }
         wpMask = largest - 1;
-        lineBuf.assign ((size_t) total, 0.0f);
+        fit (lineBuf, (size_t) total);
 
         apSize = nextPow2 (ms (maxAp * 1.12f) + 4);
         apMask = apSize - 1;
-        apBuf.assign ((size_t) (kLines * (apSize + kGuard)), 0.0f);
+        fit (apBuf, (size_t) (kLines * (apSize + kGuard)));
 
         diffSize = nextPow2 (ms (maxDiff * 1.2f) + 4);
         diffMask = diffSize - 1;
-        diffBuf.assign ((size_t) (2 * kMaxDiff * (diffSize + kGuard)), 0.0f);
+        fit (diffBuf, (size_t) (2 * kMaxDiff * (diffSize + kGuard)));
 
         erSize = nextPow2 (ms (6.0f) + 4);
         erMask = erSize - 1;
-        erBuf.assign ((size_t) (2 * kErDiff * (erSize + kGuard)), 0.0f);
+        fit (erBuf, (size_t) (2 * kErDiff * (erSize + kGuard)));
 
         springSize = nextPow2 (ms (maxSpring * 1.12f + 1.0f) + 16);
         springMask = springSize - 1;
         springWp &= springMask;   // prepared again at a lower rate, the line is shorter than where it was written
-        springLine.assign ((size_t) (kSpringLoops * springSize), 0.0f);
+        const bool spring = maxSpring > 0.0f;
+        fit (springLine, spring ? (size_t) (kSpringLoops * springSize) : 0);
         springK = std::max (1, (int) std::lround (fs / (2.0 * kSpringFcHz)));
         ringSize = std::max (16, springK);
-        springRing.assign ((size_t) (kSpringLoops * kSpringSections * ringSize), 0.0f);
-
-        lowCut.prepare (fs, 2);
-        highCut.prepare (fs, 2);
-        springBandLimit.prepare (fs, 2);
+        fit (springRing, spring ? (size_t) (kSpringLoops * kSpringSections * ringSize) : 0);
     }
 
     void clear() noexcept
@@ -1189,6 +1202,14 @@ size_t Reverb::getMemoryBytes() const noexcept
     return n * sizeof (float) + 2 * sizeof (Slot);
 }
 
+void Reverb::setTypes (std::vector<Type> t) { nextTypes = std::move (t); }
+
+Reverb::Type Reverb::wantedType() const noexcept
+{
+    const auto t = (Type) aType.load (std::memory_order_relaxed);
+    return types.empty() || std::find (types.begin(), types.end(), t) != types.end() ? t : types.front();
+}
+
 void Reverb::setParams (const Params& p) noexcept
 {
     aType.store (std::clamp ((int) p.type, 0, kNumTypes - 1), std::memory_order_relaxed);
@@ -1239,22 +1260,29 @@ void Reverb::prepare (double newProcessRate, int newRateFactor, int maxBlockSize
     baseOutL.assign ((size_t) maxBase, 0.0f);
     baseOutR.assign ((size_t) maxBase, 0.0f);
 
+    types = nextTypes;
+    auto played = types;
+    if (played.empty())
+        for (int t = 0; t < kNumTypes; ++t) played.push_back ((Type) t);
+
     float maxTapMs = 0.0f;
-    for (int t = 0; t < kNumTypes; ++t)
+    for (const auto t : played)
     {
-        const auto& d = typeDef ((Type) t);
+        const auto& d = typeDef (t);
         if (d.erTaps > 0)
             maxTapMs = std::max (maxTapMs, d.erEndMs * std::exp2 (d.sizeOctUp));
     }
     const int histNeeded = (int) std::ceil ((kMaxPredelayMs + maxTapMs * 1.02 + 2.0) * 0.001 * baseRate) + maxBase + 8;
     const int histSize = nextPow2 (histNeeded);
     histMask = histSize - 1;
-    histL.assign ((size_t) (histSize + kGuard), 0.0f);
-    histR.assign ((size_t) (histSize + kGuard), 0.0f);
+    fit (histL, (size_t) (histSize + kGuard));
+    fit (histR, (size_t) (histSize + kGuard));
     dcBlock.prepare (baseRate, 2, 5.0);
 
-    for (auto& s : slots)
-        s->allocate (baseRate);
+    // (the second slot is there for a change of type)
+    const bool changes = std::any_of (played.begin(), played.end(), [&] (Type t) { return t != played.front(); });
+    slots[0]->allocate (baseRate, played);
+    slots[1]->allocate (baseRate, changes ? played : std::vector<Type>());
 
     aSlow = (float) (1.0 - std::exp (-kCtl / (0.12 * baseRate)));
     aFast = (float) (1.0 - std::exp (-kCtl / (0.04 * baseRate)));
@@ -1280,7 +1308,7 @@ void Reverb::reset()
 
     current = 0;
     auto& cur = *slots[0];
-    cur.configure ((Type) aType.load (std::memory_order_relaxed));
+    cur.configure (wantedType());
     cur.clear();
     cur.state = Slot::State::active;
     cur.inGain = cur.inTarget = 1.0f;
@@ -1313,7 +1341,7 @@ void Reverb::snapSmoothing() noexcept
 
 void Reverb::handleTypeChange() noexcept
 {
-    const auto want = (Type) aType.load (std::memory_order_relaxed);
+    const auto want = wantedType();
     auto& cur = *slots[(size_t) current];
     if (want == cur.type && cur.state == Slot::State::active)
         return;

@@ -60,6 +60,7 @@ cmake -S . -B build-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DST_SHELL_BUILD_T
 cmake --build build-tests
 ./build-tests/tests/st_dsp_tests_artefacts/Release/st_dsp_tests
 ./build-tests/tests/StModTests_artefacts/Release/StModTests
+./build-tests/tests/StShellTests_artefacts/Release/StShellTests
 ./build-tests/tests/StReverbTests_artefacts/Release/StReverbTests --quick
 ```
 

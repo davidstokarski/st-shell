@@ -255,6 +255,7 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (e.getNumberOfClicks() < 3) ValueEntry::closeAny();     // what was typed comes before this gesture
         pressPart = partAt (e.position);
         dragStarted = macroDragging = false;
         lastY = e.position.y;
@@ -285,7 +286,8 @@ public:
                 if (e.getDistanceFromDragStart() < 3 || attachment == nullptr)
                     return;
                 macroDragging = true;
-                attachment->beginGesture();
+                entry = {};                 // left open by the third press of a triple click: the drag counts
+                gesture::begin (*attachment, matrix.getUndoManager());
                 lastY = e.position.y;
             }
             const float travel = juce::jmax (30.0f, getTileArea().getHeight() - 12.0f);
@@ -314,7 +316,7 @@ public:
         else if (macroDragging)
         {
             macroDragging = false;
-            attachment->endGesture();
+            gesture::end (*macroParam, *attachment, matrix.getUndoManager());
         }
         else if ((part == Part::tile || part == Part::connector) && e.getNumberOfClicks() < 2 && ! e.mouseWasDraggedSinceMouseDown())
         {
@@ -333,12 +335,12 @@ public:
         strip.closePopover();   // the first click opened it
         const auto tile = getTileArea().toNearestInt();
         entry.open (*this, tile.withSizeKeepingCentre (juce::jmin (getWidth(), 48), 18), macroParam->getText (macroValue, 32),
-                    [this] (const juce::String& text) { setMacro (macroParam->getValueForText (text)); });
+                    [this] (const juce::String& text) { if (const auto v = params::readValue (*macroParam, text)) setMacro (*v); });
     }
 
     void setMacro (float normalised)
     {
-        attachment->setValueAsCompleteGesture (macroParam->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, normalised)));
+        gesture::set (*macroParam, *attachment, matrix.getUndoManager(), normalised);
     }
 
     void showMenu()

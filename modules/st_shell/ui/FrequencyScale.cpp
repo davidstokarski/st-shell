@@ -671,7 +671,7 @@ void FrequencyScale::paintSpectrum (juce::Graphics& g, float depth, float keyHei
 
 void FrequencyScale::paintReadout (juce::Graphics& g)
 {
-    if (entry != nullptr) return;
+    if (valueEntry.isOpen()) return;
     const float hz = param.convertFrom0to1 (normValue), at = std::log2 (juce::jmax (1.0f, hz));   // the value itself, not the easing
     const auto font = fonts::semibold (14.0f * 1.16f);
     g.setFont (font);
@@ -733,17 +733,17 @@ void FrequencyScale::mouseExit (const juce::MouseEvent&) { hover = Zone::none; }
 void FrequencyScale::beginZone (Zone z)
 {
     if (z == Zone::ruler) beginEdit();
-    else if (z != Zone::none) qAttachment.beginGesture();
+    else if (z != Zone::none)
+    {
+        ValueEntry::closeAny (this);
+        gesture::begin (qAttachment, undo);
+    }
 }
 
 void FrequencyScale::endZone (Zone z)
 {
     if (z == Zone::ruler) endEdit();
-    else if (z != Zone::none)
-    {
-        qAttachment.endGesture();
-        if (undo != nullptr) undo->setCurrentTransactionName (qParam.getName (48) + "  " + qParam.getCurrentValueAsText());
-    }
+    else if (z != Zone::none) gesture::end (qParam, qAttachment, undo);
 }
 
 void FrequencyScale::readDirection()
@@ -760,6 +760,7 @@ void FrequencyScale::endWheel()
 
 void FrequencyScale::mouseDown (const juce::MouseEvent& e)
 {
+    if (e.getNumberOfClicks() < 3) ValueEntry::closeAny();     // what was typed comes before this gesture
     if (e.mods.isPopupMenu())
     {
         showContextMenu ([this] (juce::PopupMenu& m)
@@ -774,7 +775,7 @@ void FrequencyScale::mouseDown (const juce::MouseEvent& e)
     if (e.mods.isAltDown() || e.mods.isCommandDown())
     {
         if (z == Zone::ruler) { resetToDefault(); return; }
-        qAttachment.setValueAsCompleteGesture (qParam.convertFrom0to1 (qParam.getDefaultValue()));
+        gesture::set (qParam, qAttachment, undo, qParam.getDefaultValue());
         return;
     }
     drag = z;
@@ -789,6 +790,7 @@ void FrequencyScale::mouseDrag (const juce::MouseEvent& e)
     if (drag == Zone::none) return;
     const float dx = (e.position.x - lastPos.x) / scale;
     lastPos = e.position;
+    if (! juce::exactlyEqual (dx, 0.0f) && valueEntry.isOpen()) valueEntry = {};     // left open by the third press of a triple click: the drag counts
     fineHeld = e.mods.isShiftDown();
     if (drag == Zone::ruler)
     {
@@ -825,6 +827,7 @@ void FrequencyScale::mouseWheelMove (const juce::MouseEvent& e, const juce::Mous
     fineHeld = e.mods.isShiftDown();
     const float d = (std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX) * (w.isReversed ? -1.0f : 1.0f);
     if (juce::exactlyEqual (d, 0.0f)) return;
+    ValueEntry::closeAny();
     const float px = juce::jlimit (-21.0f, 21.0f, d * 180.0f) * (fineHeld ? 0.35f : 1.0f);
 
     // one scroll = one gesture (and one undo step), closed shortly after the last event
@@ -842,39 +845,20 @@ void FrequencyScale::showEntry (Zone z)
     if (z == Zone::none) return;
     const bool forQ = z != Zone::ruler;
     auto& p = forQ ? qParam : param;
-    entry = std::make_unique<juce::TextEditor>();
-    auto& ed = *entry;
-    addAndMakeVisible (ed);
+    auto& ed = valueEntry.open (*this, juce::Rectangle<float> (96.0f, 20.0f).withCentre ({ midX, (topY + kReadoutY) * scale }).toNearestInt(),
+                                p.getCurrentValueAsText(), [this, forQ] (const juce::String& text)
+    {
+        const auto v = params::readValue (forQ ? qParam : param, text);
+        if (! v.has_value()) return;
+        if (forQ) gesture::set (qParam, qAttachment, undo, *v);
+        else setNormalisedAsGesture (*v);
+    });
     const auto& t = Theme::get();
     ed.setColour (juce::TextEditor::backgroundColourId, t.bg1);
     ed.setColour (juce::TextEditor::textColourId, t.text);
     ed.setColour (juce::TextEditor::outlineColourId, colour.withAlpha (0.7f));
     ed.setColour (juce::TextEditor::focusedOutlineColourId, colour);
-    ed.setFont (fonts::semibold (12.0f));
-    ed.setJustification (juce::Justification::centred);
-    ed.setBounds (juce::Rectangle<float> (96.0f, 20.0f).withCentre ({ midX, (topY + kReadoutY) * scale }).toNearestInt());
-    ed.setText (p.getCurrentValueAsText(), false);
-    ed.setSelectAllWhenFocused (true);
-    ed.selectAll();
-    auto finish = [this, forQ] (bool apply)
-    {
-        if (entry == nullptr) return;
-        entry->onFocusLost = nullptr;
-        if (apply)
-        {
-            const auto text = entry->getText();
-            if (forQ) { if (text.containsAnyOf ("0123456789")) qAttachment.setValueAsCompleteGesture (qParam.convertFrom0to1 (qParam.getValueForText (text))); }
-            else if (params::parseHz (text) > 0.0f) setNormalisedAsGesture (param.getValueForText (text));
-        }
-        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<FrequencyScale> (this)]
-        {
-            if (safe != nullptr) { safe->entry.reset(); safe->repaint(); }
-        });
-    };
-    ed.onReturnKey = [finish] { finish (true); };
-    ed.onEscapeKey = [finish] { finish (false); };
-    ed.onFocusLost = [finish] { finish (true); };
-    ed.grabKeyboardFocus();
+    ed.applyColourToAllText (t.text);
     repaint();
 }
 

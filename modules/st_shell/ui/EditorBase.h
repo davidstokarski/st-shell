@@ -17,6 +17,8 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
+    /** Esc closes it also when the keyboard is with one of its buttons. */
+    bool keyPressed (const juce::KeyPress&) override;
 
 private:
     juce::String title;

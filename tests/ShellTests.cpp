@@ -1,0 +1,660 @@
+// ST Shell tests of what every plug-in shares around its sound: saving, undo, factory presets, the header, prompts, typed values
+// and eased values. Console app; exit code = number of failed checks.
+//   StShellTests [--only part,part]      parts: header save undo prompt typed presets eased
+
+#include <st_shell/st_shell.h>
+#include <st_shell/testing/st_gestures.h>
+#include <st_shell/testing/st_test_app.h>
+
+#include <atomic>
+#include <cstdio>
+#include <thread>
+
+namespace
+{
+int gChecks = 0, gFailures = 0;
+
+void check (bool ok, const juce::String& what)
+{
+    ++gChecks;
+    if (! ok) ++gFailures;
+    std::printf ("  %s %s\n", ok ? "ok  " : "FAIL", what.toRawUTF8());
+}
+
+//==============================================================================
+/** A plug-in with one parameter of each kind. */
+struct Plugin : st::ProcessorBase
+{
+    static juce::AudioProcessorValueTreeState::ParameterLayout layout()
+    {
+        using namespace st::params;
+        juce::AudioProcessorValueTreeState::ParameterLayout l;
+        l.add (makeFloat ("gain", "Gain", linear (-60.0f, 12.0f), 0.0f, dbAttributes()));
+        l.add (makeFloat ("freq", "Frequency", logarithmic (20.0f, 20000.0f), 1000.0f, hzAttributes()));
+        l.add (makeFloat ("mix", "Mix", linear (0.0f, 100.0f), 50.0f, percentAttributes()));
+        l.add (makeFloat ("time", "Time", linear (0.0f, 2000.0f), 100.0f, msAttributes()));
+        l.add (makeFloat ("ratio", "Ratio", linear (1.0f, 100.0f), 4.0f, ratioAttributes()));
+        l.add (makeChoice ("kind", "Kind", { "Room", "Hall", "Plate" }, 1));
+        // as some plug-ins write theirs: a word for one end, a reader of their own, "not a number" for what it can't read
+        l.add (makeFloat ("cut", "Low Cut", linear (0.0f, 500.0f), 80.0f, juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction ([] (float v, int) { return v <= 0.0f ? juce::String ("Off") : juce::String (v, 1) + " Hz"; })
+            .withValueFromStringFunction ([] (const juce::String& s) { return s.containsIgnoreCase ("off") ? 0.0f : s.retainCharacters (".0123456789").getFloatValue(); })));
+        l.add (makeFloat ("strict", "Strict", linear (0.0f, 10.0f), 5.0f, juce::AudioParameterFloatAttributes()
+            .withValueFromStringFunction ([] (const juce::String& s) { return s.containsOnly (".0123456789") ? s.getFloatValue() : std::numeric_limits<float>::quiet_NaN(); })));
+        return l;
+    }
+
+    Plugin() : ProcessorBase (BusesProperties().withInput ("In", juce::AudioChannelSet::stereo()).withOutput ("Out", juce::AudioChannelSet::stereo()), layout(), "ST Shell Tests")
+    {
+        presets.addFactoryPreset ("Loud", "Test", { { "gain", 6.0f } });
+        presets.addFactoryPreset ("Dark", "Test", { { "freq", 200.0f }, { "mix", 80.0f } });
+        presets.addFactoryPreset ("Wired", "Test", { { "gain", -3.0f } }, [] (juce::ValueTree& s) { s.appendChild (juce::ValueTree ("WIRES", { { "count", 3 } }), nullptr); });
+    }
+
+    void prepareToPlay (double rate, int) override { prepareShell (rate); }
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+
+    float plain (const juce::String& id) { return apvts.getRawParameterValue (id)->load(); }
+    void set (const juce::String& id, float v) { auto& p = param (id); p.setValueNotifyingHost (p.convertTo0to1 (v)); }
+    /** As a moment later: what was changed is in the state, and the history starts here. */
+    void settle() { apvts.copyState(); undoManager.clearUndoHistory(); }
+    int steps() { return undoManager.getUndoDescriptions().size(); }
+
+    /** The saved state as XML. */
+    std::unique_ptr<juce::XmlElement> saved()
+    {
+        juce::MemoryBlock data;
+        getStateInformation (data);
+        return getXmlFromBinary (data.getData(), (int) data.getSize());
+    }
+    std::unique_ptr<juce::XmlElement> savedElsewhere()
+    {
+        std::unique_ptr<juce::XmlElement> xml;
+        std::thread ([&] { xml = saved(); }).join();
+        return xml;
+    }
+};
+
+bool near (float a, float b, float tolerance = 1.0e-3f) { return std::abs (a - b) <= tolerance; }
+
+/** A window that is on no screen but behaves like the one in front: clicks and the keyboard focus take JUCE's own way. */
+struct Window : juce::Component
+{
+    struct Peer : juce::ComponentPeer
+    {
+        using ComponentPeer::ComponentPeer;
+        using ComponentPeer::localToGlobal;
+        using ComponentPeer::globalToLocal;
+        bool focused = false;
+        juce::Rectangle<int> area { 0, 0, 1000, 300 };
+
+        void* getNativeHandle() const override { return nullptr; }
+        void setVisible (bool) override {}
+        void setTitle (const juce::String&) override {}
+        void setBounds (const juce::Rectangle<int>& b, bool) override { area = b; }
+        juce::Rectangle<int> getBounds() const override { return area; }
+        juce::Point<float> localToGlobal (juce::Point<float> p) override { return p + area.getPosition().toFloat(); }
+        juce::Point<float> globalToLocal (juce::Point<float> p) override { return p - area.getPosition().toFloat(); }
+        void setMinimised (bool) override {}
+        bool isMinimised() const override { return false; }
+        bool isShowing() const override { return true; }
+        void setFullScreen (bool) override {}
+        bool isFullScreen() const override { return false; }
+        void setIcon (const juce::Image&) override {}
+        bool contains (juce::Point<int> p, bool) const override { return area.withZeroOrigin().contains (p); }
+        OptionalBorderSize getFrameSizeIfPresent() const override { return {}; }
+        juce::BorderSize<int> getFrameSize() const override { return {}; }
+        bool setAlwaysOnTop (bool) override { return true; }
+        void toFront (bool) override {}
+        void toBehind (juce::ComponentPeer*) override {}
+        bool isFocused() const override { return focused; }
+        void grabFocus() override { if (! focused) { focused = true; handleFocusGain(); } }
+        void repaint (const juce::Rectangle<int>&) override {}
+        void performAnyPendingRepaintsNow() override {}
+        void setAlpha (float) override {}
+        juce::StringArray getAvailableRenderingEngines() override { return { "None" }; }
+        void textInputRequired (juce::Point<int>, juce::TextInputTarget&) override {}
+    };
+
+    Window()
+    {
+        setBounds (0, 0, 1000, 300);
+        setWantsKeyboardFocus (true);
+        setVisible (true);
+        addToDesktop (juce::ComponentPeer::windowIsTemporary);
+        grabKeyboardFocus();
+    }
+    ~Window() override { deleteAllChildren(); }
+    juce::ComponentPeer* createNewPeer (const juce::DesktopWindowOptions& o) override { return new Peer (*this, o.getStyleFlags()); }
+
+    void click (juce::Component& c, juce::Point<float> p)
+    {
+        static juce::int64 time = juce::Time::currentTimeMillis();
+        const auto at = getLocalPoint (&c, p);
+        using M = juce::ModifierKeys;
+        for (int buttons : { 0, (int) M::leftButtonModifier, 0 })
+            getPeer()->handleMouseEvent (juce::MouseInputSource::InputSourceType::mouse, at, M (buttons), 0.0f, 0.0f, time += 700);
+    }
+};
+
+template <class Kind> Kind* childOf (juce::Component& c)
+{
+    for (auto* child : c.getChildren())
+    {
+        if (auto* k = dynamic_cast<Kind*> (child)) return k;
+        if (auto* k = childOf<Kind> (*child)) return k;
+    }
+    return nullptr;
+}
+
+//==============================================================================
+void testHeader()
+{
+    std::printf ("Header\n");
+    Plugin p;
+    st::HeaderBar header (p);
+    header.setSize (1000, 44);
+    int n = 0;
+    juce::StringArray takers;
+    for (auto* c : header.getChildren())
+        if (auto* b = dynamic_cast<juce::Button*> (c))
+        {
+            ++n;
+            if (b->getWantsKeyboardFocus()) takers.add (b->getName());
+        }
+    check (n >= 8 && takers.isEmpty(), "none of the " + juce::String (n) + " buttons takes the keyboard " + takers.joinIntoString (", "));
+
+    // the same with a click: Return and Space go on to the host
+    Window window;
+    window.addAndMakeVisible (header);
+    header.setBounds (0, 0, 1000, 44);
+    int clicked = 0;
+    juce::StringArray moved;
+    for (auto* c : header.getChildren())
+        if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->isVisible())
+        {
+            b->setEnabled (true);
+            b->onClick = [&clicked] { ++clicked; };
+            window.click (*b, b->getLocalBounds().toFloat().getCentre());
+            if (! window.hasKeyboardFocus (false)) { moved.add (b->getName()); window.grabKeyboardFocus(); }
+        }
+    check (clicked >= 8 && moved.isEmpty(), juce::String (clicked) + " clicked: the keyboard stays where it was " + moved.joinIntoString (", "));
+    window.removeChildComponent (&header);
+}
+
+//==============================================================================
+/** Notes on which thread the trees are touched. */
+struct Watcher : juce::ValueTree::Listener
+{
+    const std::thread::id home = std::this_thread::get_id();
+    std::atomic<int> elsewhere { 0 };
+    void note() { if (std::this_thread::get_id() != home) ++elsewhere; }
+    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override { note(); }
+    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override { note(); }
+    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override { note(); }
+};
+
+juce::String describe (const juce::XmlElement* xml)
+{
+    // the order of the children means nothing
+    if (xml == nullptr) return "nothing";
+    juce::StringArray lines;
+    for (auto* part : xml->getChildIterator())
+    {
+        juce::StringArray attributes;
+        for (int i = 0; i < part->getNumAttributes(); ++i) attributes.add (part->getAttributeName (i) + "=" + part->getAttributeValue (i));
+        attributes.sort (false);
+        lines.add (part->getTagName() + " " + attributes.joinIntoString (" "));
+        for (auto* child : part->getChildIterator()) lines.add (part->getTagName() + "/" + child->toString (juce::XmlElement::TextFormat().singleLine().withoutHeader()));
+    }
+    lines.sort (false);
+    return lines.joinIntoString ("\n");
+}
+
+void testSaving()
+{
+    std::printf ("Saving on another thread\n");
+    {
+        Plugin p;
+        p.settle();
+        Watcher watcher;
+        p.apvts.state.addListener (&watcher);
+        p.uiState.addListener (&watcher);
+
+        p.set ("gain", -12.5f);
+        const auto away = p.savedElsewhere();
+        check (watcher.elsewhere == 0, "it touches none of the live trees (" + juce::String (watcher.elsewhere.load()) + " changes from the host's thread)");
+        check (! p.undoManager.canUndo(), "and leaves the undo history alone");
+        check (describe (away.get()).contains ("id=\"gain\" value=\"-12.5"), "a value changed just now is in it");
+        p.apvts.state.removeListener (&watcher);
+        p.uiState.removeListener (&watcher);
+    }
+    {
+        Plugin p;
+        p.presets.loadPreset (3);
+        p.set ("freq", 440.0f);
+        p.uiState.setProperty ("scale", 1.25, nullptr);
+        p.uiState.getOrCreateChildWithName ("VIEW", nullptr).setProperty ("tab", 2, nullptr);
+        auto routes = p.apvts.state.getOrCreateChildWithName ("MODULATION", nullptr);
+        routes.appendChild (juce::ValueTree ("ROUTE", { { "source", "lfo1" }, { "depth", 0.5 } }), nullptr);
+        routes.getChild (0).setProperty ("depth", 0.75, nullptr);
+        p.apvts.state.appendChild (juce::ValueTree ("PARAM", { { "id", "from_a_newer_version" }, { "value", 0.25 } }), nullptr);
+        const auto away = describe (p.savedElsewhere().get()), here = describe (p.saved().get());
+        check (away == here, "it saves what the message thread saves" + (away == here ? juce::String() : "\n--- elsewhere\n" + away + "\n--- here\n" + here));
+        check (away.contains ("depth=\"0.75\"") && away.contains ("WIRES") && away.contains ("from_a_newer_version") && away.contains ("Wired"), "the other parts of the state are in it");
+
+        juce::MemoryBlock data;
+        p.getStateInformation (data);
+        Plugin q;
+        juce::String restored;
+        std::thread ([&] { q.setStateInformation (data.getData(), (int) data.getSize()); restored = describe (q.saved().get()); }).join();
+        check (restored == away, "restored and saved again on another thread: the same");
+        st::pumpMessages (0.05);
+        check (describe (q.savedElsewhere().get()) == describe (q.saved().get()), "and after the message thread has seen it");
+        q.apvts.state.getChildWithName ("MODULATION").removeAllChildren (nullptr);
+        check (! describe (q.savedElsewhere().get()).contains ("ROUTE"), "changes to the restored state are followed");
+    }
+    {
+        // the message thread edits while two others save
+        Plugin p;
+        std::atomic<bool> stop { false };
+        std::atomic<int> saves { 0 }, broken { 0 };
+        auto save = [&]
+        {
+            while (! stop)
+            {
+                const auto xml = p.saved();
+                const auto* state = xml != nullptr ? xml->getChildByName ("STATE") : nullptr;
+                int params = 0;
+                if (state != nullptr) for (auto* c : state->getChildIterator()) params += c->hasTagName ("PARAM") ? 1 : 0;
+                if (params != 8) ++broken;
+                ++saves;
+            }
+        };
+        std::thread one (save), two (save);
+        auto routes = p.apvts.state.getOrCreateChildWithName ("MODULATION", &p.undoManager);
+        const auto end = juce::Time::getMillisecondCounter() + 400;
+        for (int i = 0; juce::Time::getMillisecondCounter() < end; ++i)
+        {
+            p.undoManager.beginNewTransaction();
+            routes = p.apvts.state.getOrCreateChildWithName ("MODULATION", &p.undoManager);
+            routes.appendChild (juce::ValueTree ("ROUTE", { { "source", "lfo" + juce::String (i) } }), &p.undoManager);
+            if (routes.getNumChildren() > 8) routes.removeChild (0, &p.undoManager);
+            p.set ("mix", (float) (i % 100));
+            p.uiState.setProperty ("tab", i, nullptr);
+            if (i % 5 == 0) p.undoManager.undo();
+            if (i % 50 == 0) p.presets.loadPreset (i / 50 % 4);
+            p.apvts.copyState();
+        }
+        stop = true;
+        one.join();
+        two.join();
+        check (saves > 10 && broken == 0, juce::String (saves.load()) + " saves while the state was edited, " + juce::String (broken.load()) + " broken");
+    }
+}
+
+//==============================================================================
+void testUndo()
+{
+    std::printf ("Undo\n");
+    using namespace st::testing;
+    Plugin p;
+    juce::Component root;
+    root.setSize (600, 200);
+    st::Knob gain (p.param ("gain"), &p.undoManager, "Gain"), dial (p.param ("freq"), &p.undoManager, "Frequency");
+    st::Fader mix (p.param ("mix"), &p.undoManager, "Mix");
+    dial.setLook (st::Knob::Look::dial);
+    dial.setRimParameter (&p.param ("time"), "Time");
+    int x = 0;
+    for (juce::Component* c : { (juce::Component*) &gain, (juce::Component*) &mix, (juce::Component*) &dial })
+    {
+        root.addAndMakeVisible (c);
+        c->setBounds (x, 0, 170, 180);
+        x += 180;
+    }
+    const auto reset = juce::ModifierKeys::commandModifier;
+    const auto rim = dial.getDialBounds().getCentre().translated (0.0f, -dial.getDialBounds().getHeight() * 0.5f + 5.0f);
+    auto away = [&p] { p.set ("gain", -20.0f); p.set ("mix", 10.0f); p.set ("freq", 300.0f); p.set ("time", 900.0f); p.settle(); };
+
+    away();
+    click (gain, gain.getDialBounds().getCentre(), reset);
+    p.undoManager.undo();
+    check (near (p.plain ("gain"), -20.0f), "undo right after a click takes it back (" + juce::String (p.plain ("gain")) + ")");
+
+    away();
+    click (gain, gain.getDialBounds().getCentre(), reset);
+    click (mix, { 85.0f, 60.0f }, reset);
+    p.undoLastStep();
+    check (near (p.plain ("mix"), 10.0f) && near (p.plain ("gain"), 0.0f), "two clicks at once are two steps: undo takes back the second only (gain " + juce::String (p.plain ("gain")) + ", mix " + juce::String (p.plain ("mix")) + ")");
+    p.undoLastStep();
+    check (near (p.plain ("gain"), -20.0f), "then the first");
+
+    away();
+    click (dial, dial.getDialBounds().getCentre(), reset);
+    click (dial, rim, reset);
+    check (p.steps() == 2, "the middle of a dial and its ring: " + juce::String (p.steps()) + " steps");
+    check (p.undoManager.getUndoDescription().startsWith ("Time"), "named after the last: " + p.undoManager.getUndoDescription());
+
+    away();
+    const auto from = mix.getLocalBounds().toFloat().getCentre();
+    auto drag = [] (juce::Component& c, juce::Point<float> at, float by)
+    {
+        c.mouseDown (mouseEvent (c, at));
+        c.mouseDrag (mouseEvent (c, at.translated (0.0f, -by * 0.5f)));
+        c.mouseDrag (mouseEvent (c, at.translated (0.0f, -by)));
+        c.mouseUp (mouseEvent (c, at.translated (0.0f, -by)));
+    };
+    drag (mix, from, 30.0f);
+    drag (gain, gain.getDialBounds().getCentre(), 30.0f);
+    drag (dial, rim, 30.0f);
+    check (p.steps() == 3, "three drags at once: " + juce::String (p.steps()) + " steps");
+
+    // what the host automates between two edits isn't part of the second one
+    away();
+    p.set ("time", 1500.0f);
+    click (gain, gain.getDialBounds().getCentre(), reset);
+    p.undoLastStep();
+    check (near (p.plain ("time"), 1500.0f, 0.1f) && near (p.plain ("gain"), -20.0f), "a value the host had changed before stays (" + juce::String (p.plain ("time")) + ")");
+}
+
+//==============================================================================
+void testPrompt()
+{
+    std::printf ("Text prompt\n");
+    const juce::KeyPress escape (juce::KeyPress::escapeKey, {}, 27);
+    Window root;
+    int confirmed = 0;
+    auto open = [&] { st::TextPrompt::show (root, "Name", "My Sound", "Save", [&] (const juce::String&) { ++confirmed; }); return childOf<st::TextPrompt> (root); };
+
+    auto* prompt = open();
+    check (prompt != nullptr && prompt->isVisible(), "it is open");
+    if (prompt == nullptr) return;
+    // one of its buttons has the keyboard, as after a Tab
+    if (auto* button = childOf<juce::Button> (*prompt)) { button->setWantsKeyboardFocus (true); button->grabKeyboardFocus(); }
+    check (dynamic_cast<juce::Button*> (juce::Component::getCurrentlyFocusedComponent()) != nullptr, "a button has the keyboard");
+    root.getPeer()->handleKeyPress (escape);
+    check (! prompt->isVisible() && confirmed == 0, "Esc closes it all the same, and confirms nothing");
+    st::pumpMessages (0.05);
+    check (childOf<st::TextPrompt> (root) == nullptr, "and it is gone");
+
+    if (auto* again = open())
+    {
+        check (! again->keyPressed (juce::KeyPress ('a')) && again->isVisible(), "other keys are not its own");
+        childOf<juce::TextEditor> (*again)->onEscapeKey();
+        check (! again->isVisible() && confirmed == 0, "Esc in the field");
+    }
+    st::pumpMessages (0.05);
+}
+
+//==============================================================================
+/** Types into a control through its double-click. */
+void type (juce::Component& c, juce::Point<float> at, const juce::String& text)
+{
+    st::testing::doubleClick (c, at);
+    if (auto* field = st::testing::openField (c)) { field->setText (text, false); field->onReturnKey(); }
+    st::pumpMessages (0.01);
+}
+
+void testTyped()
+{
+    std::printf ("Typed values\n");
+    using namespace st::testing;
+    Plugin p;
+
+    {
+        juce::Component root;
+        root.setSize (1200, 200);
+        struct Case { const char *id, *text; float expected; };
+        const float stays = -12345.0f;
+        const juce::String minus = juce::String::charToString (0x2212);
+        const auto withMinus = minus + "7,5";
+        const Case cases[] = {
+            { "gain", "abc", stays }, { "gain", "", stays }, { "gain", "nan", stays }, { "gain", "dB", stays }, { "gain", "-", stays },
+            { "gain", "-6", -6.0f }, { "gain", "-3,5", -3.5f }, { "gain", "+3,25 dB", 3.25f }, { "gain", "-inf", -60.0f }, { "gain", "2x", 6.0206f }, { "gain", "50%", -6.0206f },
+            { "gain", withMinus.toRawUTF8(), -7.5f }, { "gain", "0,5x", -6.0206f }, { "gain", "-3,125", -3.125f },
+            { "freq", "hello", stays }, { "freq", "a", stays }, { "freq", "kHz", stays }, { "freq", "1,5k", 1500.0f }, { "freq", "1.5 kHz", 1500.0f }, { "freq", "250,5", 250.5f },
+            { "freq", "A4", 440.0f }, { "freq", "1,250", 1250.0f }, { "freq", "1,250k", 1250.0f }, { "freq", "1,250.5", 1250.5f }, { "freq", "1.250,5", 1250.5f }, { "freq", "12 000", 12000.0f },
+            { "mix", "x", stays }, { "mix", "12,5", 12.5f }, { "mix", "12,5 %", 12.5f }, { "mix", "0", 0.0f }, { "mix", "33", 33.0f },
+            { "time", "soon", stays }, { "time", "12,5 ms", 12.5f }, { "time", "1,5 s", 1500.0f }, { "time", "1,250 s", 1250.0f }, { "time", "1,250", 1250.0f }, { "time", "20", 20.0f },
+            { "ratio", "to one", stays }, { "ratio", "2,5:1", 2.5f }, { "ratio", "inf", 100.0f }, { "ratio", "8", 8.0f },
+            { "kind", "Plate", 2.0f }, { "kind", "room", 0.0f }, { "kind", "Garage", stays }, { "kind", "7", stays },
+            { "cut", "off", 0.0f }, { "cut", "of", stays }, { "cut", "high", stays }, { "cut", "120,5", 120.5f }, { "cut", "90", 90.0f },
+            { "strict", "7.5", 7.5f }, { "strict", "7,5", 7.5f }, { "strict", "7 or 8", stays }, { "strict", "much", stays },
+        };
+        for (const auto& c : cases)
+        {
+            st::Knob knob (p.param (c.id), &p.undoManager, "Knob");
+            st::NumberBox box (p.param (c.id), &p.undoManager, "Box");
+            root.addAndMakeVisible (knob);
+            root.addAndMakeVisible (box);
+            knob.setBounds (0, 0, 80, 110);
+            box.setBounds (100, 0, 120, 24);
+            const auto text = juce::String::fromUTF8 (c.text);
+            for (juce::Component* control : { (juce::Component*) &knob, (juce::Component*) &box })
+            {
+                p.set (c.id, juce::String (c.id) == "kind" ? 1.0f : 3.0f + (juce::String (c.id) == "freq" ? 700.0f : 0.0f));
+                p.settle();
+                const float before = p.plain (c.id), expected = juce::exactlyEqual (c.expected, stays) ? before : c.expected;
+                type (*control, control == &knob ? knob.getDialBounds().getCentre() : box.getLocalBounds().toFloat().getCentre(), text);
+                p.apvts.copyState();
+                const float now = p.plain (c.id);
+                const bool ok = near (now, expected, juce::jmax (0.002f, std::abs (expected) * 1.0e-4f)) && p.steps() == (near (before, expected, 1.0e-4f) ? 0 : 1);
+                if (! ok || control == &knob) check (ok, juce::String (c.id) + (control == &knob ? " knob" : " box") + ", \"" + text + "\": " + juce::String (now) + ", expected " + juce::String (expected) + ", " + juce::String (p.steps()) + " steps");
+            }
+        }
+    }
+    {
+        // the same value once more is no edit: no step, and the last one keeps its name
+        juce::Component root;
+        root.setSize (400, 200);
+        st::Knob gain (p.param ("gain"), &p.undoManager, "Gain");
+        root.addAndMakeVisible (gain);
+        gain.setBounds (0, 0, 80, 110);
+        p.set ("gain", 3.0f);
+        p.settle();
+        p.undoManager.beginNewTransaction ("Something else");
+        p.apvts.state.setProperty ("other", 1, &p.undoManager);
+        type (gain, gain.getDialBounds().getCentre(), "3");
+        type (gain, gain.getDialBounds().getCentre(), "+3.0");
+        type (gain, gain.getDialBounds().getCentre(), "what");
+        p.apvts.copyState();
+        check (p.steps() == 1 && p.undoManager.getUndoDescription() == "Something else", "typing the value it has: " + juce::String (p.steps()) + " step, \"" + p.undoManager.getUndoDescription() + "\"");
+    }
+    {
+        // every kind of field closes when something else is clicked, and what was typed counts
+        Window window;
+        auto* panel = new juce::Component();         // what a click beside the controls goes to: the parent of the field's owner
+        window.addAndMakeVisible (panel);
+        panel->setBounds (window.getLocalBounds());
+        auto* knob = new st::Knob (p.param ("gain"), &p.undoManager, "Gain");
+        auto* box = new st::NumberBox (p.param ("gain"), &p.undoManager, "Gain");
+        auto* fader = new st::Fader (p.param ("gain"), &p.undoManager, "Gain");
+        auto* curve = new st::ToneCurve ({ { &p.param ("gain"), "Low", {} }, { &p.param ("mix"), "High", {} } }, &p.undoManager);
+        auto* dial = new st::Knob (p.param ("time"), &p.undoManager, "Time");
+        dial->setLook (st::Knob::Look::dial);
+        dial->setRimParameter (&p.param ("gain"), "Gain");
+        auto* scale = new st::FrequencyScale (p.param ("freq"), p.param ("gain"), &p.undoManager);
+        auto* other = new st::Fader (p.param ("mix"), &p.undoManager, "Mix");
+        int x = 0;
+        for (juce::Component* c : { (juce::Component*) knob, (juce::Component*) box, (juce::Component*) fader, (juce::Component*) curve, (juce::Component*) dial, (juce::Component*) other, (juce::Component*) scale })
+        {
+            panel->addAndMakeVisible (c);
+            c->setBounds (x, 20, c == scale ? 320 : 100, c == box ? 24 : 160);
+            x += 110;
+        }
+        struct Field { const char* name; juce::Component* owner; std::function<void()> open; };
+        const Field fields[] = { { "knob", knob, [&] { knob->showTextEntry(); } }, { "number box", box, [&] { doubleClick (*box, { 50.0f, 12.0f }); } },
+                                 { "fader", fader, [&] { doubleClick (*fader, { 50.0f, 60.0f }); } }, { "tone curve", curve, [&] { curve->showTextEntry (0); } },
+                                 { "ring of a dial", dial, [&] { dial->showRimTextEntry(); } } };
+        for (const auto& f : fields)
+        {
+            p.set ("gain", 3.0f);
+            p.set ("mix", 50.0f);
+            p.settle();
+            f.open();
+            auto* field = openField (*f.owner);
+            check (field != nullptr, juce::String (f.name) + ": the field is open");
+            if (field == nullptr) continue;
+            field->setText ("-9", false);
+            window.click (*field, field->getLocalBounds().toFloat().getCentre());
+            check (openField (*f.owner) == field && near (p.plain ("gain"), 3.0f), juce::String (f.name) + ": a click into the field leaves it open");
+            window.click (*panel, { 990.0f, 280.0f });
+            st::pumpMessages (0.01);
+            check (openField (*f.owner) == nullptr && near (p.plain ("gain"), -9.0f), juce::String (f.name) + ": a click beside it closes it and takes the value (" + juce::String (p.plain ("gain")) + ")");
+
+            // onto another control: two steps, the typed value first
+            p.settle();
+            f.open();
+            if (auto* second = openField (*f.owner)) second->setText ("-12", false);
+            window.click (*other, { 50.0f, 60.0f });
+            click (*other, { 50.0f, 60.0f }, juce::ModifierKeys::altModifier);
+            const auto from = juce::Point<float> (50.0f, 60.0f);
+            other->mouseDown (mouseEvent (*other, from));
+            other->mouseDrag (mouseEvent (*other, from.translated (0.0f, 20.0f)));
+            other->mouseUp (mouseEvent (*other, from.translated (0.0f, 20.0f)));
+            st::pumpMessages (0.01);
+            check (openField (*f.owner) == nullptr && near (p.plain ("gain"), -12.0f), juce::String (f.name) + ": so does a click on another control");
+            p.undoLastStep();
+            check (near (p.plain ("mix"), 50.0f) && near (p.plain ("gain"), -12.0f), juce::String (f.name) + ": and its edit is a step of its own");
+
+            // untouched, it changes nothing: what it shows is rounded
+            p.set ("gain", 1.2345f);
+            p.settle();
+            f.open();
+            window.click (*panel, { 990.0f, 280.0f });
+            st::pumpMessages (0.01);
+            check (juce::exactlyEqual (p.plain ("gain"), p.param ("gain").convertFrom0to1 (p.param ("gain").getValue())) && near (p.plain ("gain"), 1.2345f, 1.0e-5f) && p.steps() == 0,
+                   juce::String (f.name) + ": only looked at, it changes nothing");
+        }
+    }
+    {
+        juce::Component root;
+        root.setSize (400, 200);
+        st::FrequencyScale scale (p.param ("freq"), p.param ("ratio"), &p.undoManager);
+        root.addAndMakeVisible (scale);
+        scale.setBounds (0, 0, 320, 160);
+        // the marker in the middle is over the ruler
+        juce::Point<float> at { 160.0f, 0.0f };
+        while (at.y < 160.0f && ! scale.hitTest ((int) at.x, (int) at.y)) at.y += 1.0f;
+        at.y += 60.0f;
+        while (at.y > 0.0f && ! scale.hitTest ((int) at.x, (int) at.y)) at.y -= 1.0f;
+        for (const auto& [text, hz, steps] : { std::tuple { "words", 1000.0f, 0 }, { "2,5k", 2500.0f, 1 }, { "2.5 kHz", 2500.0f, 0 }, { "440", 440.0f, 1 } })
+        {
+            p.undoManager.clearUndoHistory();
+            if (steps == 0 && juce::String (text) == "words") { p.set ("freq", 1000.0f); p.settle(); }
+            type (scale, at, text);
+            check (near (p.plain ("freq"), hz, 0.05f) && p.steps() == steps, "frequency scale, \"" + juce::String (text) + "\": " + juce::String (p.plain ("freq")) + " Hz, " + juce::String (p.steps()) + " steps");
+        }
+    }
+    check (near (st::params::parseHz ("1,5k"), 1500.0f) && near (st::params::parseHz ("440"), 440.0f) && near (st::params::parseHz ("words"), 0.0f), "parseHz");
+    check (near (st::params::parseDb ("-3,5 dB"), -3.5f) && near (st::params::parseDb ("words"), 0.0f), "parseDb");
+}
+
+//==============================================================================
+void testPresets()
+{
+    std::printf ("Factory presets\n");
+    Plugin a, b;
+    const auto &one = a.presets.getPresets(), &two = b.presets.getPresets();
+    check (one.size() == 4 && two.size() == 4, "Init and three more");
+    int shared = 0;
+    for (size_t i = 0; i < juce::jmin (one.size(), two.size()); ++i) shared += one[i].state.isValid() && one[i].state == two[i].state ? 1 : 0;
+    check (shared == (int) one.size(), juce::String (shared) + " of " + juce::String ((int) one.size()) + " are the same object in both instances");
+
+    a.presets.loadPreset (3);
+    a.set ("gain", 9.0f);
+    if (auto wires = a.apvts.state.getChildWithName ("WIRES"); wires.isValid()) wires.setProperty ("count", 99, nullptr);
+    a.apvts.copyState();
+    b.presets.loadPreset (3);
+    check (near (b.plain ("gain"), -3.0f) && (int) b.apvts.state.getChildWithName ("WIRES")["count"] == 3, "what one instance does with a preset never reaches the other");
+    b.presets.loadPreset (1);
+    check (near (b.plain ("gain"), 6.0f) && b.presets.getCurrentName() == "Loud" && ! b.presets.isModified(), "loading");
+
+    // the same name with another content
+    a.presets.addFactoryPreset ("Own", "Test", { { "gain", 1.0f } });
+    b.presets.addFactoryPreset ("Own", "Test", { { "gain", 2.0f } });
+    int which = 7;
+    a.presets.addFactoryPreset ("Made", "Test", { { "gain", 1.0f } }, [&which] (juce::ValueTree& s) { s.setProperty ("which", which, nullptr); });
+    which = 8;
+    b.presets.addFactoryPreset ("Made", "Test", { { "gain", 1.0f } }, [&which] (juce::ValueTree& s) { s.setProperty ("which", which, nullptr); });
+    a.presets.loadPreset (4);
+    b.presets.loadPreset (4);
+    check (near (a.plain ("gain"), 1.0f) && near (b.plain ("gain"), 2.0f), "one that differs between instances stays its own");
+    check ((int) a.presets.getPresets()[5].state["which"] == 7 && (int) b.presets.getPresets()[5].state["which"] == 8, "also when only its own part differs");
+
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    std::vector<std::unique_ptr<std::thread>> threads;
+    std::atomic<int> good { 0 };
+    for (int t = 0; t < 4; ++t)
+        threads.push_back (std::make_unique<std::thread> ([&]
+        {
+            for (int i = 0; i < 10; ++i)
+            {
+                st::PresetManager m (a.apvts, "ST Shell Tests", "ST Plugin");
+                m.addFactoryPreset ("Loud", "Test", { { "gain", 6.0f } });
+                if (m.getPresets().size() == 2 && near ((float) m.getPresets()[1].state.getChildWithProperty ("id", "gain")["value"], 6.0f)) ++good;
+            }
+        }));
+    for (auto& t : threads) t->join();
+    check (good == 40, "instances made on several threads at once (" + juce::String (juce::Time::getMillisecondCounterHiRes() - t0, 1) + " ms)");
+}
+
+//==============================================================================
+void testEased()
+{
+    std::printf ("Eased values\n");
+    for (const double rate : { 60.0, 120.0, 240.0 })
+        for (const float target : { 1.0f, 0.0f, 300.0f, 1000.0f, -4000.0f, 20000.0f })
+            for (const float speed : { 4.0f, 14.0f, 60.0f })
+            {
+                st::Animated a;
+                a.snap (juce::exactlyEqual (target, 0.0f) ? 1.0f : 0.0f);
+                a.setTarget (target);
+                int ticks = 0;
+                while (a.tick (1.0 / rate, speed) && ticks < 20000) ++ticks;
+                const bool ok = juce::exactlyEqual (a.current, target) && ! a.tick (1.0 / rate, speed);
+                if (! ok || (juce::exactlyEqual (speed, 14.0f) && juce::exactlyEqual (rate, 120.0)))
+                    check (ok, "to " + juce::String (target) + " at " + juce::String (rate, 0) + " Hz, speed " + juce::String (speed) + ": arrives (" + juce::String (a.current, 6) + " after " + juce::String (ticks) + " ticks)");
+            }
+
+    // a window repaints while tick() says that it moves: what it painted last has to be the end
+    bool painted = true;
+    for (const double dt : { 1.0 / 240.0, 1.0 / 60.0, 0.05, 0.1 })
+        for (const float speed : { 4.0f, 14.0f, 60.0f, 100.0f })
+        {
+            st::Animated a;
+            a.snap (0.0f);
+            a.setTarget (1.0f);
+            float last = a.current;
+            for (int i = 0; i < 20000 && a.tick (dt, speed); ++i) last = a.current;
+            if (std::abs (last - 1.0f) > 1.0e-4f) { painted = false; std::printf ("       dt %.4f, speed %.0f: painted last at %f\n", dt, speed, last); }
+        }
+    check (painted, "the last move is told, too");
+
+    st::Animated still;
+    still.snap (0.5f);
+    check (! still.tick (1.0 / 60.0), "at rest it doesn't move");
+    still.setTarget (0.6f);
+    check (still.tick (0.0) && juce::exactlyEqual (still.current, 0.5f), "no time, no way");
+}
+} // namespace
+
+int main (int argc, char** argv)
+{
+    std::setvbuf (stdout, nullptr, _IONBF, 0);     // a crash still shows how far it got
+    juce::StringArray only;
+    for (int i = 1; i + 1 < argc; ++i)
+        if (juce::String (argv[i]) == "--only") only.addTokens (argv[i + 1], ",", {});
+    {
+        juce::ScopedJuceInitialiser_GUI juceInit;
+        const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "undo", testUndo }, { "prompt", testPrompt },
+                                                            { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased } };
+        for (const auto& [name, test] : parts)
+            if (only.isEmpty() || only.contains (name)) test();
+    }
+    std::printf ("\n%d checks, %d failures\n", gChecks, gFailures);
+    std::_Exit (gFailures);     // (as in ModTests.cpp)
+}

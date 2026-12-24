@@ -32,10 +32,20 @@ juce::String formatDb (float db, int decimals = 1, bool withUnit = true, bool sh
 juce::String formatPercent (float pct, bool bipolar = false);
 juce::String formatMs (float ms);
 juce::String formatRatio (float ratio);
-/** "1k", "1.5 kHz", "250" and note names ("A4" = 440 Hz, "C#3+13" with cents). */
+/** "1k", "1.5 kHz", "1,5k", "250" and note names ("A4" = 440 Hz, "C#3+13" with cents). 0 if there is no number in it. */
 float parseHz (const juce::String&);
-/** "-6", "+3.5 dB", "-inf", and amplitude ratios: "2x" = +6 dB, "50%" = -6 dB. */
+/** "-6", "+3.5 dB", "-3,5", "-inf", and amplitude ratios: "2x" = +6 dB, "50%" = -6 dB. 0 if there is no number in it. */
 float parseDb (const juce::String&);
+
+/** Rewrites the numbers in a typed text with a decimal point, without group marks and with a plain minus, for a parser that
+    knows only those: "-3,5 dB" -> "-3.5 dB", "1.250,5" -> "1250.5". One comma before exactly three digits ("1,250") can mean
+    either; the caller says what it is. */
+enum class LoneComma { decimal, group, leave };
+juce::String plainNumbers (const juce::String&, LoneComma = LoneComma::decimal);
+
+/** What a typed text means to a parameter (0..1), or nothing when it says nothing to it: no number in it and no word that the
+    parameter knows ("Off", "-inf", an entry of a list). Reads decimal commas also for parsers that don't. */
+std::optional<float> readValue (const juce::RangedAudioParameter&, const juce::String& typed);
 
 /** Attribute presets for juce::AudioParameterFloat */
 juce::AudioParameterFloatAttributes hzAttributes();

@@ -24,7 +24,7 @@ public:
 
     bool inUse() const noexcept { return hovering || dragging || depthDragging; }
     void reset() { resetToDefault(); }
-    void enter (const juce::String& text) { setNormalisedAsGesture (param.getValueForText (text)); }
+    void enter (const juce::String& text) { if (const auto v = params::readValue (param, text)) setNormalisedAsGesture (*v); }
 
     void setBinding (Binding b)
     {
@@ -52,6 +52,7 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (e.getNumberOfClicks() < 3) ValueEntry::closeAny();     // what was typed comes before this gesture
         if (e.mods.isPopupMenu())
         {
             showContextMenuFor (param, [safe = juce::Component::SafePointer<ToneCurve> (&owner), i = index] (juce::PopupMenu& m)
@@ -92,6 +93,7 @@ public:
         const float span = juce::jmax (20.0f, owner.yFor (*this, 0.0f) - owner.yFor (*this, 1.0f));
         const float d = (lastY - e.position.y) / (e.mods.isShiftDown() ? span * 6.0f : span);
         lastY = e.position.y;
+        if (! juce::exactlyEqual (d, 0.0f)) owner.textEntry = {};     // left open by the third press of a triple click: the drag counts
         if (depthDragging)
         {
             if (binding.depthDrag) binding.depthDrag (d);
@@ -121,6 +123,7 @@ public:
     {
         const float d = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX;
         if (d == 0.0f) return;
+        ValueEntry::closeAny();
         setNormalisedAsGesture (normValue + d * (e.mods.isShiftDown() ? 0.05f : 0.2f) * (w.isReversed ? -1.0f : 1.0f));
     }
 
@@ -355,30 +358,10 @@ void ToneCurve::paint (juce::Graphics& g)
 void ToneCurve::showTextEntry (int i)
 {
     if (! juce::isPositiveAndBelow (i, getNumPoints())) return;
-    textEntry = std::make_unique<juce::TextEditor>();
-    auto& ed = *textEntry;
-    addAndMakeVisible (ed);
     const int h = juce::roundToInt (captionHeight);
-    ed.setBounds (getLocalBounds().removeFromBottom (h).withSizeKeepingCentre (juce::jmin (getWidth(), 64), h));
-    ed.setJustification (juce::Justification::centred);
-    ed.setFont (fonts::semibold (12.0f));
-    ed.setText (handles[(size_t) i]->getParameter().getCurrentValueAsText(), false);
-    ed.selectAll();
-    ed.setSelectAllWhenFocused (true);
-
-    auto finish = [this, i] (bool apply)
-    {
-        if (textEntry == nullptr) return;
-        if (apply) handles[(size_t) i]->enter (textEntry->getText());
-        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<ToneCurve> (this)]
-        {
-            if (safe != nullptr) { safe->textEntry.reset(); safe->repaint(); }
-        });
-    };
-    ed.onReturnKey = [finish] { finish (true); };
-    ed.onEscapeKey = [finish] { finish (false); };
-    ed.onFocusLost = [finish] { finish (true); };
-    ed.grabKeyboardFocus();
+    textEntry.open (*this, getLocalBounds().removeFromBottom (h).withSizeKeepingCentre (juce::jmin (getWidth(), 64), h),
+                    handles[(size_t) i]->getParameter().getCurrentValueAsText(), [this, i] (const juce::String& text) { handles[(size_t) i]->enter (text); })
+        .applyFontToAllText (fonts::semibold (12.0f));
 }
 
 //==============================================================================

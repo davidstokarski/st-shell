@@ -176,6 +176,7 @@ if [[ -z "$PLUGIN" ]]; then
     startScreen
     run "ST DSP Tests" 15 "$(artefact st_dsp_tests)"
     run "ST Mod Tests" 15 "$(artefact StModTests)"
+    run "ST Shell Tests" 15 "$(artefact StShellTests)"
     run "ST Reverb Tests" 15 "$(artefact StReverbTests)"
     finish
     exit

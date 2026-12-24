@@ -52,7 +52,7 @@ After changing the shell, rebuild and test both plugins.
 # a plugin (from its repo; uses ../st-shell and ../.st-deps/JUCE-9.0.5 automatically)
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
 
-# shell tests (DSP, modulation, reverb)
+# shell tests (DSP, modulation, reverb, state and controls)
 cmake -S . -B build-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DST_SHELL_BUILD_TESTS=ON && cmake --build build-tests
 ./build-tests/tests/st_dsp_tests_artefacts/Release/st_dsp_tests
 ```
@@ -69,7 +69,7 @@ modules/st_shell/          the JUCE module (namespace st)
   st_shell_registry.mm     process-wide instance registry; st_shell_registry.cpp off macOS
 resources/fonts/           Inter (OFL), embedded via STShellBinary
 examples/MinimalPlugin/    smallest complete plugin
-tests/                     DSP / modulation / reverb test apps
+tests/                     DSP / modulation / reverb / state and controls test apps
 docs/                      the guides above
 ```
 

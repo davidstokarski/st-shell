@@ -55,7 +55,7 @@ private:
     std::vector<std::unique_ptr<Handle>> handles;
     juce::String caption;
     juce::Colour colour;
-    std::unique_ptr<juce::TextEditor> textEntry;
+    ValueEntry textEntry;
 
     juce::Rectangle<float> getPlot() const;
     float yFor (const Handle&, float normalised) const;

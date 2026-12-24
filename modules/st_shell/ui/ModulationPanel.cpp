@@ -576,6 +576,7 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (e.getNumberOfClicks() < 3) ValueEntry::closeAny();     // what was typed comes before this gesture
         if (e.mods.isCommandDown() || e.mods.isAltDown())
         {
             if (onDragStart) onDragStart();
@@ -594,6 +595,7 @@ public:
         const float trackW = juce::jmax (40.0f, (float) getWidth() - 44.0f);
         const float dx = e.position.x - lastX;
         lastX = e.position.x;
+        if (! juce::exactlyEqual (dx, 0.0f) && entry.isOpen()) entry = {};     // left open by the third press of a triple click: the drag counts
         const float delta = dx / trackW * 2.0f * (e.mods.isShiftDown() ? 0.1f : 1.0f);
         set (value + delta);
     }
@@ -612,7 +614,7 @@ public:
         {
             if (! text.containsAnyOf ("0123456789")) return;
             if (onDragStart) onDragStart();
-            set (text.retainCharacters ("+-.0123456789").getFloatValue() * 0.01f);
+            set (params::plainNumbers (text).retainCharacters ("+-.0123456789").getFloatValue() * 0.01f);
         });
     }
 
@@ -620,6 +622,7 @@ public:
     {
         const float dy = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX;
         if (dy == 0.0f) return;
+        ValueEntry::closeAny();
         if (onDragStart) onDragStart();
         set (value + (dy > 0.0f ? 1.0f : -1.0f) * (e.mods.isShiftDown() ? 0.002f : 0.01f) * (w.isReversed ? -1.0f : 1.0f));
     }

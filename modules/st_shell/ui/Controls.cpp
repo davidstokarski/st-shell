@@ -408,7 +408,7 @@ void NumberBox::paint (juce::Graphics& g)
 
 void NumberBox::mouseDown (const juce::MouseEvent& e)
 {
-    if (e.getNumberOfClicks() < 3) valueEntry.close();     // or it would put its old text back later
+    if (e.getNumberOfClicks() < 3) ValueEntry::closeAny();     // what was typed comes before this gesture
     if (e.mods.isPopupMenu()) { showContextMenu ({}); return; }
     if (e.mods.isAltDown()) { resetToDefault(); return; }
     if (e.mods.isCommandDown())
@@ -598,6 +598,7 @@ void Fader::paint (juce::Graphics& g)
 
 void Fader::mouseDown (const juce::MouseEvent& e)
 {
+    if (e.getNumberOfClicks() < 3) ValueEntry::closeAny();     // (as in NumberBox)
     if (e.mods.isPopupMenu()) { showContextMenu ({}); return; }
     if (e.mods.isAltDown()) { resetToDefault(); return; }
     if (e.mods.isCommandDown())
@@ -617,6 +618,7 @@ void Fader::mouseDrag (const juce::MouseEvent& e)
     if (! dragging) return;
     const float dy = lastY - e.position.y;
     lastY = e.position.y;
+    if (dy != 0.0f && valueEntry.isOpen()) valueEntry = {};
     const float span = juce::jmax (20.0f, getTrack().getHeight());
     normValue = juce::jlimit (0.0f, 1.0f, normValue + dy / (e.mods.isShiftDown() ? span * 6.0f : span));
     setNormalisedDuringEdit (normValue);
@@ -645,6 +647,7 @@ void Fader::showTextEntry()
 
 void Fader::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
+    ValueEntry::closeAny();
     const float d = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX;
     setNormalisedAsGesture (normValue + d * (e.mods.isShiftDown() ? 0.05f : 0.2f) * (w.isReversed ? -1.0f : 1.0f));
 }

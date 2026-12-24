@@ -20,13 +20,14 @@ public:
         juce::String name, category;
         bool isFactory = false;
         juce::File file;          // user presets only
-        juce::ValueTree state;    // factory presets only (user presets load lazily)
+        juce::ValueTree state;    // factory presets only (user presets load lazily); shared by all instances: read it, never change it
     };
 
     PresetManager (juce::AudioProcessorValueTreeState&, const juce::String& companyName, const juce::String& productName);
 
     /** Call from the processor constructor (after the APVTS exists). Values are plain (denormalised) parameter values;
-        anything not listed keeps its default. The optional lambda may edit non-parameter child trees. */
+        anything not listed keeps its default. The optional lambda may edit non-parameter child trees. Every instance in
+        the process registers its presets; those that are equal are kept once. */
     void addFactoryPreset (const juce::String& name, const juce::String& category,
                            std::initializer_list<std::pair<juce::String, float>> values,
                            std::function<void (juce::ValueTree&)> customise = {});
@@ -66,10 +67,29 @@ public:
     void sessionRestored();
 
 private:
+    /** The factory presets of all instances in the process: equal ones are one object. */
+    class SharedStates
+    {
+    public:
+        using Values = std::vector<std::pair<juce::String, float>>;
+        /** The one that equals `own`: an earlier one, or `own` itself from now on. */
+        juce::ValueTree share (const juce::ValueTree& own);
+        /** The state made of these before, or an invalid tree. */
+        juce::ValueTree find (const juce::ValueTree& defaults, const juce::String& name, const Values&) const;
+        void add (const juce::ValueTree& defaults, const juce::String& name, const Values&, const juce::ValueTree&);
+
+    private:
+        struct Made { juce::ValueTree defaults; juce::String name; Values values; juce::ValueTree state; };
+        juce::CriticalSection lock;              // instances may be made on several threads
+        std::vector<juce::ValueTree> states;
+        std::vector<Made> made;
+    };
+
     juce::AudioProcessorValueTreeState& apvts;
     juce::String product;
     juce::File userDir;
-    juce::ValueTree defaultState;
+    juce::SharedResourcePointer<SharedStates> shared;
+    juce::ValueTree defaultState;                // (shared, too)
     std::vector<Preset> presets;
     int numFactory = 0;
     int currentIndex = -1;

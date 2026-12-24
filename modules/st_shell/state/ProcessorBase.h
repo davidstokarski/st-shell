@@ -3,6 +3,22 @@
 namespace st
 {
 
+/** The undo history of a processor. Changed values reach the state, and with it the history, a moment late (the state's own timer
+    writes them). The controls ask for them at both ends of a gesture, so that each gesture is a step of its own and undo may
+    follow at once. Message thread. */
+class StateUndoManager : public juce::UndoManager
+{
+public:
+    using juce::UndoManager::UndoManager;
+    /** Writes every changed value into the state now. */
+    std::function<void()> takeValues;
+    /** The same for a manager that may be one of these; for any other it does nothing. */
+    static void takeValuesOf (juce::UndoManager* um)
+    {
+        if (auto* own = dynamic_cast<StateUndoManager*> (um); own != nullptr && own->takeValues) own->takeValues();
+    }
+};
+
 /** Base class for every ST plugin processor.
 
     Gives you: APVTS with undo, presets, A/B, input/output meters, pre/post
@@ -17,7 +33,7 @@ public:
     ~ProcessorBase() override;
 
     //==============================================================================
-    juce::UndoManager undoManager { 60000, 60 };
+    StateUndoManager undoManager { 60000, 60 };
     juce::AudioProcessorValueTreeState apvts;
     PresetManager presets;
     ABCompare ab;
@@ -57,6 +73,7 @@ public:
 
     bool isBusesLayoutSupported (const BusesLayout&) const override;
 
+    /** Any thread, as hosts do: away from the message thread it looks at none of the live trees. */
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
 
@@ -100,6 +117,8 @@ protected:
     void prepareShell (double sampleRate);
 
 private:
+    class SavedParts;
+    std::unique_ptr<SavedParts> savedParts;      // (after the trees it listens to)
     int instanceNumber = 0;
     mutable juce::CriticalSection trackLock;
     TrackProperties track;

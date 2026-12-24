@@ -6,7 +6,8 @@
 - Plugin test app passes (ST Sat: `build/tests/StSatPluginTests_artefacts/Release/StSatPluginTests`):
   every mode/style/band count/oversampling factor, odd block sizes (1, 7, 63, 64, 65, 333, 2048), state round trip,
   bounded output, no NaN/Inf, CPU print.
-- DSP unit tests for anything new (shell: `st_dsp_tests`, `StModTests`, `StReverbTests`).
+- DSP unit tests for anything new (shell: `st_dsp_tests`, `StModTests`, `StReverbTests`). `StShellTests` covers what every
+  plug-in shares around its sound: saving on any thread, undo, presets, header, prompts, typed values (`--only save,undo`).
 - `auval -v aufx <PluginCode> StAu` → `AU VALIDATION SUCCEEDED`.
 - No allocation/locks on the audio thread (review the diff with that question in mind).
 - Latency reported to the host equals the engine's latency for every mode.
