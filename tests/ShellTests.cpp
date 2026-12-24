@@ -91,7 +91,17 @@ struct Window : juce::Component
         bool focused = false;
         juce::Rectangle<int> area { 0, 0, 1000, 300 };
 
+       #if JUCE_LINUX
+        // X11 sets the mouse cursor on the window itself and ends the program when there is none: a real one, never shown
+        struct Hidden : juce::Component
+        {
+            Hidden() { setSize (1, 1); addToDesktop (juce::ComponentPeer::windowIsTemporary); }
+        };
+        Hidden hidden;
+        void* getNativeHandle() const override { return hidden.getWindowHandle(); }
+       #else
         void* getNativeHandle() const override { return nullptr; }
+       #endif
         void setVisible (bool) override {}
         void setTitle (const juce::String&) override {}
         void setBounds (const juce::Rectangle<int>& b, bool) override { area = b; }
