@@ -583,6 +583,8 @@ void testRestoring()
         check (route.has_value() && near (route->depth, 0.5f) && p.uiState["tab"] == "tab 2" && near (p.getUiScale(), 1.5f), "its modulation and its window, too" + when);
     }
     kept.deleteFile();
+    kept.getParentDirectory().deleteFile();                         // (a folder only goes when it is empty)
+    kept.getParentDirectory().getParentDirectory().deleteFile();
 }
 
 //==============================================================================
