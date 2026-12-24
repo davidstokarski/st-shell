@@ -87,6 +87,18 @@ filter / EQ displays.
 | `analog::Stage`, `Power`, `Magnetic`, `Iron`, `Bend` + `Curve` factories (`Analog.h`) | The parts behind it, for whole chains (ST Sat): tube / transistor stages whose resting point moves (grid charge, cathode), a power stage on a sagging supply, four layers of tape or core with a memory, iron that only the lows magnetise. Curves (`triode`, `mellowTriode`, `pentode`, `pushPull`, `silicon`, `germanium`, `diodes`, `gentle`, `soft`) are solved from the devices and run exactly averaged between samples, so they hardly fold back even without much oversampling. Run blocks (`run (spec, x, n)`), not samples: several times faster. Always use these for new saturation instead of a bare `tanh`; plain maths only where digital is the point (hard clip, folding, bit reduction). |
 | `Biquad`, `Svf`, `TiltFilter`, `OnePole`, `DcBlocker`, `DelayLine`, `EnvelopeFollower`, `LinearSmoother` | Building blocks; per-sample APIs need the caller's `ScopedNoDenormals`. |
 
+## Sessions — `state/ProcessorBase.h`, `core/SessionListener.h`
+
+| Call | Use |
+|---|---|
+| `stateRestored()` (override) | Message thread, after a session or preset is in the trees. Once for several sessions in a row. |
+| `addToSession (window)` (override) | Any thread, while saving: adds what only the sound knows (ST DN's learned noise) to a copy of `uiState`. |
+| `copyUiState()` | Any thread: what `uiState` holds, or will in a moment. For an override of `setStateInformation`. |
+| `SessionListener` | For a sound that needs more of the state than its parameters: `sessionArrived (state)` on the thread that restores, before `apvts.state` has it. Register with `addSessionListener`. `ModMatrix` does so by itself. |
+| `copyStateOf (apvts)`, `replaceStateOf (apvts, tree)` | Message thread: `apvts.copyState()` / `replaceState()` in the right order with a session that is still on its way. Presets and A/B use them. |
+
+Which thread may touch what: ARCHITECTURE.md, "State".
+
 ## Cross-instance and the multiview — `state/InstanceRegistry.h`, `state/SharedInstances.h`, `ui/MultiView.h`
 
 Every ST plug-in is its own binary (own JUCE, own shell), so cross-plug-in features go through one process-wide,

@@ -181,7 +181,7 @@ void PresetManager::applyState (const juce::ValueTree& state, const juce::String
     keepCurrentValues (merged, apvts, keepParameters);
     merged.setProperty (presetNameId, name, nullptr);
     merged.setProperty (presetIndexId, index, nullptr);
-    apvts.replaceState (merged);
+    ProcessorBase::replaceStateOf (apvts, merged);
     currentIndex = index;
     takeSnapshot();
 
@@ -239,7 +239,7 @@ bool PresetManager::saveUserPreset (const juce::String& rawName, const juce::Str
     auto dir = category.isNotEmpty() ? userDir.getChildFile (juce::File::createLegalFileName (category)) : userDir;
     if (! dir.createDirectory()) return false;
 
-    auto state = apvts.copyState();
+    auto state = ProcessorBase::copyStateOf (apvts);
     state.setProperty (presetNameId, name, nullptr);
     state.removeProperty (presetIndexId, nullptr);
 
@@ -280,8 +280,7 @@ bool PresetManager::deleteUserPreset (int index)
 
 juce::String PresetManager::getCurrentName() const
 {
-    // from a copy, which JUCE makes under its lock: a host may be replacing the state on another thread
-    return getNameIn (apvts.copyState());
+    return getNameIn (apvts.state);
 }
 
 juce::String PresetManager::getNameIn (const juce::ValueTree& state)
@@ -314,9 +313,8 @@ bool PresetManager::isModified() const
 
 void PresetManager::sessionRestored()
 {
-    const auto state = apvts.copyState();      // (one copy: index and name of the same session)
-    currentIndex = (int) state.getProperty (presetIndexId, -1);
-    const auto name = getNameIn (state);
+    currentIndex = (int) apvts.state.getProperty (presetIndexId, -1);
+    const auto name = getCurrentName();
 
     // Indices of user presets can shift between sessions; resolve by name when needed.
     if (! juce::isPositiveAndBelow (currentIndex, (int) presets.size()) || presets[(size_t) currentIndex].name != name)
@@ -336,16 +334,16 @@ void ABCompare::select (int slot)
     slot = juce::jlimit (0, 1, slot);
     if (slot == active) return;
 
-    slots[(size_t) active] = apvts.copyState();
+    slots[(size_t) active] = ProcessorBase::copyStateOf (apvts);
 
     if (slots[(size_t) slot].isValid())
     {
         auto next = slots[(size_t) slot].createCopy();
         keepCurrentValues (next, apvts, keepParameters);
-        apvts.replaceState (next);
+        ProcessorBase::replaceStateOf (apvts, next);
     }
     else
-        slots[(size_t) slot] = apvts.copyState();
+        slots[(size_t) slot] = ProcessorBase::copyStateOf (apvts);
 
     active = slot;
     sendChangeMessage();
@@ -353,7 +351,7 @@ void ABCompare::select (int slot)
 
 void ABCompare::copyActiveToOther()
 {
-    slots[(size_t) (1 - active)] = apvts.copyState();
+    slots[(size_t) (1 - active)] = ProcessorBase::copyStateOf (apvts);
     sendChangeMessage();
 }
 

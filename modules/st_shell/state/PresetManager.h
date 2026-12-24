@@ -48,8 +48,7 @@ public:
     bool saveUserPreset (const juce::String& name, const juce::String& category = {});
     bool deleteUserPreset (int index);
 
-    /** Message thread (ProcessorBase::getProgramName() has it for any), also while a host restores a session on another one.
-        Copies the state: for painting and menus, not for every frame. */
+    /** Message thread (ProcessorBase::getProgramName() has it for any). */
     juce::String getCurrentName() const;
     /** The name of the preset that a state came from. */
     static juce::String getNameIn (const juce::ValueTree& state);

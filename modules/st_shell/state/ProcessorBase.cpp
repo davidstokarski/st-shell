@@ -1,7 +1,7 @@
 namespace st
 {
 
-static const juce::Identifier stateType ("STATE");
+static const juce::Identifier stateType ("STATE"), windowType ("UI"), valueType ("PARAM"), idProperty ("id"), valueProperty ("value");
 
 /** What a session holds besides the parameters' values, copied after every change by the thread that makes it. A host that saves on
     a thread of its own gets these copies, which nobody changes any more, and the values from the parameters themselves: it neither
@@ -11,28 +11,36 @@ class ProcessorBase::SavedParts
 public:
     SavedParts (juce::AudioProcessorValueTreeState& s, juce::ValueTree& ui)
         : apvts (s),
-          state (s.state, [this] (const juce::ValueTree& child) { return child.hasType ("PARAM") && apvts.getRawParameterValue (child["id"].toString()) != nullptr; }),
+          state (s.state, [this] (const juce::ValueTree& child) { return isValue (child); }),
           window (ui, [] (const juce::ValueTree&) { return false; })
     {
     }
 
-    /** Any thread. */
-    std::unique_ptr<juce::XmlElement> createStateXml() const
+    /** Whether a child of the state is a parameter's value. */
+    bool isValue (const juce::ValueTree& child) const { return child.hasType (valueType) && apvts.getRawParameterValue (child[idProperty].toString()) != nullptr; }
+
+    // Any thread:
+    juce::ValueTree getState() const { return state.get(); }
+    juce::ValueTree getWindow() const { return window.get(); }
+    /** A state as it is saved: the values are what the parameters are now, whatever the tree says. */
+    std::unique_ptr<juce::XmlElement> createXml (const juce::ValueTree& from) const
     {
-        auto xml = state.get().createXml();
+        juce::ValueTree others (from.getType());
+        others.copyPropertiesFrom (from, nullptr);
+        for (const auto& child : from)
+            if (! isValue (child)) others.appendChild (child.createCopy(), nullptr);
+        auto xml = others.createXml();
         if (xml == nullptr) return nullptr;
         for (auto* p : apvts.processor.getParameters())
             if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (p))
                 if (const auto* value = apvts.getRawParameterValue (r->paramID))
                 {
-                    auto* x = xml->createNewChildElement ("PARAM");
-                    x->setAttribute ("id", r->paramID);
-                    x->setAttribute ("value", juce::var ((double) value->load()).toString());     // written as a tree writes it
+                    auto* x = xml->createNewChildElement (valueType);
+                    x->setAttribute (idProperty, r->paramID);
+                    x->setAttribute (valueProperty, juce::var ((double) value->load()).toString());     // written as a tree writes it
                 }
         return xml;
     }
-    std::unique_ptr<juce::XmlElement> createWindowXml() const { return window.get().createXml(); }
-    juce::String getPresetName() const { return PresetManager::getNameIn (state.get()); }
 
 private:
     /** A copy of a tree without the children that are parameters' values. */
@@ -81,11 +89,12 @@ ProcessorBase::ProcessorBase (const BusesProperties& buses, juce::AudioProcessor
 {
     presets.onPresetLoaded = [this]
     {
-        clearUndoHistory();
+        undoManager.clearUndoHistory();
         stateRestored();
     };
     undoManager.takeValues = [this] { apvts.copyState(); };
     savedParts = std::make_unique<SavedParts> (apvts, uiState);
+    self = this;
     instanceNumber = InstanceRegistry::get().add (this);
 }
 
@@ -152,25 +161,36 @@ bool ProcessorBase::isBusesLayoutSupported (const BusesLayout& layouts) const
 
 const juce::String ProcessorBase::getProgramName (int)
 {
-    return juce::MessageManager::existsAndIsCurrentThread() ? presets.getCurrentName() : savedParts->getPresetName();
+    const juce::ScopedLock sl (sessionLock);
+    return PresetManager::getNameIn (latestState());
 }
 
-void ProcessorBase::clearUndoHistory()
+/** (With sessionLock held.) */
+juce::ValueTree ProcessorBase::latestState() const { return waiting.state.isValid() ? waiting.state : savedParts->getState(); }
+
+juce::ValueTree ProcessorBase::copyUiState() const
 {
-    // The state replaced by itself: nothing changes, but JUCE clears the history under the lock that a restoring thread holds.
-    apvts.replaceState (apvts.state);
+    const juce::ScopedLock sl (sessionLock);
+    return (waiting.window.isValid() ? waiting.window : savedParts->getWindow()).createCopy();
 }
 
+//==============================================================================
 void ProcessorBase::getStateInformation (juce::MemoryBlock& dest)
 {
     juce::XmlElement root ("STPluginState");
     root.setAttribute ("version", ST_PRODUCT_VERSION);
-
-    const bool here = juce::MessageManager::existsAndIsCurrentThread();
-    if (auto xml = here ? apvts.copyState().createXml() : savedParts->createStateXml())
+    juce::ValueTree window;
+    {
+        const juce::ScopedLock sl (sessionLock);
+        const bool here = juce::MessageManager::existsAndIsCurrentThread();
+        if (here) takeSession();
+        if (auto xml = here ? apvts.copyState().createXml() : savedParts->createXml (latestState()))
+            root.addChildElement (xml.release());
+        window = copyUiState();
+    }
+    addToSession (window);
+    if (auto xml = window.createXml())
         root.addChildElement (xml.release());
-    if (auto ui = here ? uiState.createXml() : savedParts->createWindowXml())
-        root.addChildElement (ui.release());
 
     copyXmlToBinary (root, dest);
 }
@@ -181,29 +201,95 @@ void ProcessorBase::setStateInformation (const void* data, int size)
     if (xml == nullptr || ! xml->hasTagName ("STPluginState"))
         return;
 
-    if (auto* s = xml->getChildByName (stateType))
+    // (a session may lack one of them: then that part stays as it is)
+    const auto part = [&xml] (const juce::Identifier& type)
     {
-        auto tree = juce::ValueTree::fromXml (*s);
-        if (tree.isValid())
-            apvts.replaceState (tree);
-    }
-
-    if (auto* u = xml->getChildByName ("UI"))
+        const auto* x = xml->getChildByName (type);
+        return x != nullptr ? juce::ValueTree::fromXml (*x) : juce::ValueTree();
+    };
+    const auto state = part (stateType), window = part (windowType);
     {
-        auto tree = juce::ValueTree::fromXml (*u);
-        if (tree.isValid())
-            uiState.copyPropertiesAndChildrenFrom (tree, nullptr);
+        const juce::ScopedLock sl (sessionLock);
+        if (juce::MessageManager::existsAndIsCurrentThread())
+        {
+            takeSession();
+            if (state.isValid()) apvts.replaceState (state);
+            if (window.isValid()) uiState.copyPropertiesAndChildrenFrom (window, nullptr);
+        }
+        else
+        {
+            if (state.isValid()) { giveToSound (state); waiting.state = state; }
+            if (window.isValid()) waiting.window = window;
+        }
     }
+    tellRestored();
+}
 
-    juce::MessageManager::callAsync ([safe = juce::WeakReference<ProcessorBase> (this)]
+/** What apvts.replaceState() does for the sound, without the trees. */
+void ProcessorBase::giveToSound (const juce::ValueTree& state)
+{
+    for (const auto& child : state)
+        if (savedParts->isValue (child))
+        {
+            const auto id = child[idProperty].toString();
+            auto* p = apvts.getParameter (id);
+            const float value = child.getProperty (valueProperty, p->convertFrom0to1 (p->getDefaultValue()));
+            if (! juce::approximatelyEqual (value, apvts.getRawParameterValue (id)->load())) p->setValueNotifyingHost (p->convertTo0to1 (value));
+        }
+    tellSessionListeners (state);
+}
+
+void ProcessorBase::takeSession()
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    const juce::ScopedLock sl (sessionLock);
+    const auto state = std::exchange (waiting.state, {}), window = std::exchange (waiting.window, {});
+    if (state.isValid())
+    {
+        // the host may have moved parameters since: they stay where they are
+        for (auto child : state)
+            if (savedParts->isValue (child))
+                if (const float now = apvts.getRawParameterValue (child[idProperty].toString())->load(); ! child.hasProperty (valueProperty) || ! juce::approximatelyEqual ((float) child[valueProperty], now))
+                    child.setProperty (valueProperty, now, nullptr);
+        apvts.replaceState (state);
+    }
+    if (window.isValid()) uiState.copyPropertiesAndChildrenFrom (window, nullptr);
+}
+
+/** The rest follows on the message thread, once for all sessions that arrive until then. */
+void ProcessorBase::tellRestored()
+{
+    if (tellingRestored.exchange (true)) return;
+    const bool sent = juce::MessageManager::callAsync ([safe = self]
     {
         if (auto* p = safe.get())
         {
+            p->tellingRestored = false;
+            p->takeSession();
             p->presets.sessionRestored();
-            p->clearUndoHistory();
+            p->undoManager.clearUndoHistory();
             p->stateRestored();
         }
     });
+    if (! sent) tellingRestored = false;
+}
+
+juce::ValueTree ProcessorBase::copyStateOf (juce::AudioProcessorValueTreeState& s)
+{
+    auto* p = dynamic_cast<ProcessorBase*> (&s.processor);
+    if (p == nullptr) return s.copyState();
+    const juce::ScopedLock sl (p->sessionLock);
+    p->takeSession();
+    return s.copyState();
+}
+
+void ProcessorBase::replaceStateOf (juce::AudioProcessorValueTreeState& s, const juce::ValueTree& state)
+{
+    auto* p = dynamic_cast<ProcessorBase*> (&s.processor);
+    if (p == nullptr) { s.replaceState (state); return; }
+    const juce::ScopedLock sl (p->sessionLock);
+    p->takeSession();
+    s.replaceState (state);
 }
 
 } // namespace st

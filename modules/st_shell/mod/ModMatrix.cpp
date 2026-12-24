@@ -223,11 +223,13 @@ ModMatrix::ModMatrix (juce::AudioProcessorValueTreeState& s, Config c)
     routings.reserve (maxR);
 
     apvts.state.addListener (this);
+    if (auto* source = dynamic_cast<SessionListener::Source*> (&apvts.processor)) source->addSessionListener (this);
     rebuildFromState();
 }
 
 ModMatrix::~ModMatrix()
 {
+    if (auto* source = dynamic_cast<SessionListener::Source*> (&apvts.processor)) source->removeSessionListener (this);
     apvts.state.removeListener (this);
 }
 
@@ -559,10 +561,21 @@ std::vector<int> ModMatrix::getShownSources() const
 //==============================================================================
 void ModMatrix::rebuildFromState()
 {
+    rebuildFrom (getModTree());
+    sendChangeMessage();
+}
+
+void ModMatrix::sessionArrived (const juce::ValueTree& state)
+{
+    rebuildFrom (state.getChildWithName (modulationType));     // (the window hears of it when apvts.state has it)
+}
+
+void ModMatrix::rebuildFrom (const juce::ValueTree& modulation)
+{
     std::vector<Routing> fresh;
     fresh.reserve ((size_t) juce::jmax (1, config.maxRoutings));
 
-    for (auto child : getModTree())
+    for (auto child : modulation)
     {
         if (! child.hasType (routingType) || (int) fresh.size() >= config.maxRoutings)
             continue;
@@ -600,8 +613,6 @@ void ModMatrix::rebuildFromState()
         }
         pendingDirty.store (true, std::memory_order_release);
     }
-
-    sendChangeMessage();
 }
 
 void ModMatrix::valueTreePropertyChanged (juce::ValueTree& tree, const juce::Identifier&)

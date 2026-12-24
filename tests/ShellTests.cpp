@@ -1,6 +1,6 @@
 // ST Shell tests of what every plug-in shares around its sound: saving, undo, factory presets, the header, prompts, typed values
 // and eased values. Console app; exit code = number of failed checks.
-//   StShellTests [--only part,part] [--seconds n] [--shots folder]      parts: header save restore undo prompt typed presets eased multiview
+//   StShellTests [--only part,part] [--seconds n] [--shots folder]      parts: header save arrival restore undo prompt typed presets eased multiview
 //   (seconds: how long the restore test goes on, twice)
 
 #include <st_shell/st_shell.h>
@@ -48,7 +48,8 @@ struct Plugin : st::ProcessorBase
         return l;
     }
 
-    Plugin() : ProcessorBase (BusesProperties().withInput ("In", juce::AudioChannelSet::stereo()).withOutput ("Out", juce::AudioChannelSet::stereo()), layout(), "ST Shell Tests")
+    explicit Plugin (juce::AudioProcessorValueTreeState::ParameterLayout l = layout())
+        : ProcessorBase (BusesProperties().withInput ("In", juce::AudioChannelSet::stereo()).withOutput ("Out", juce::AudioChannelSet::stereo()), std::move (l), "ST Shell Tests")
     {
         presets.addFactoryPreset ("Loud", "Test", { { "gain", 6.0f } });
         presets.addFactoryPreset ("Dark", "Test", { { "freq", 200.0f }, { "mix", 80.0f } });
@@ -209,6 +210,7 @@ struct Watcher : juce::ValueTree::Listener
     void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override { note(); }
     void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override { note(); }
     void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override { note(); }
+    void valueTreeRedirected (juce::ValueTree&) override { note(); }
 };
 
 juce::String describe (const juce::XmlElement* xml)
@@ -311,46 +313,229 @@ void testSaving()
 }
 
 //==============================================================================
+/** A plug-in with more than values in its sessions: a modulation route, a tree of its own and a window that remembers things. */
+struct Rich : Plugin
+{
+    static st::mod::Config config()
+    {
+        st::mod::Config c;
+        c.numLfos = c.numEnvelopes = 0;
+        c.numMacros = 1;
+        return c;
+    }
+    static juce::AudioProcessorValueTreeState::ParameterLayout layout()
+    {
+        auto l = Plugin::layout();
+        st::mod::ModMatrix::addParameters (l, config());
+        return l;
+    }
+    Rich() : Plugin (layout()) { matrix.addTarget ("freq"); }
+    void stateRestored() override { restored.fetch_add (1, std::memory_order_relaxed); }     // (relaxed: it must not put the threads in order)
+
+    /** Two different ones: preset 1 with a route of 0.25, preset 2 with one of 0.5, and so on. */
+    juce::MemoryBlock session (int which)
+    {
+        presets.loadPreset (which);
+        matrix.addRouting (macro, "freq", 0.25f * (float) which);
+        auto parts = apvts.state.getOrCreateChildWithName ("PARTS", nullptr);
+        parts.removeAllChildren (nullptr);
+        for (int i = 0; i < 6; ++i) parts.appendChild (juce::ValueTree ("PART", { { "name", "part " + juce::String (which) } }), nullptr);
+        uiState.setProperty ("scale", 1.0 + 0.25 * which, nullptr);
+        uiState.setProperty ("tab", "tab " + juce::String (which), nullptr);
+        uiState.getOrCreateChildWithName ("VIEW", nullptr).setProperty ("open", "view " + juce::String (which), nullptr);
+        juce::MemoryBlock data;
+        getStateInformation (data);
+        return data;
+    }
+    /** Everything that a window reads, straight from the live trees as the plug-ins do. How many of these are none of a session's. */
+    int look()
+    {
+        int wrong = 0;
+        const auto one = [&wrong] (const juce::String& text, const char* start) { if (! text.startsWith (start)) ++wrong; };
+        const auto name = presets.getCurrentName();
+        if (name != "Loud" && name != "Dark" && name != "Kept") ++wrong;
+        one (uiState["tab"].toString(), "tab ");
+        for (const auto& child : uiState) one (child["open"].toString(), "view ");
+        for (const auto& part : apvts.state.getChildWithName ("PARTS")) one (part["name"].toString(), "part ");
+        if (undoManager.canUndo() && undoManager.getUndoDescriptions().isEmpty()) ++wrong;
+        if (undoManager.canRedo() && undoManager.getRedoDescriptions().isEmpty()) ++wrong;
+        if (matrix.getNumRoutings() > 1) ++wrong;
+        juce::ignoreUnused (getUiScale(), matrix.getShownSources());
+        return wrong;
+    }
+
+    void addToSession (juce::ValueTree& window) const override { if (learned.isNotEmpty()) window.setProperty ("learned", learned, nullptr); }
+    float routeDepth() const { const auto r = matrix.getRouting (macro, "freq"); return r.has_value() ? r->depth : 0.0f; }
+
+    static constexpr auto macro = st::mod::SourceId::macro (0);
+    juce::String learned;
+    st::mod::ModMatrix matrix { apvts, config() };
+    std::atomic<int> restored { 0 };
+};
+
+/** What is true between a restore on another thread and the message thread's hearing of it. */
+void testArrival()
+{
+    std::printf ("A session that arrives on another thread\n");
+    Rich source;
+    const auto loud = source.session (1), dark = source.session (2);
+    const auto elsewhere = [] (auto&& what) { std::thread (what).join(); };
+    const auto give = [&elsewhere] (Rich& p, const juce::MemoryBlock& m) { elsewhere ([&] { p.setStateInformation (m.getData(), (int) m.getSize()); }); };
+    // (a tree keeps a preset's "200.0", where the parameter's nearest is 200.00002)
+    const auto rounded = [] (std::unique_ptr<juce::XmlElement> xml)
+    {
+        for (auto* part : xml->getChildIterator())
+            for (auto* x : part->getChildWithTagNameIterator ("PARAM")) x->setAttribute ("value", juce::String (x->getDoubleAttribute ("value"), 3));
+        return xml;
+    };
+    const auto depthOf = [] (Rich& p) { return (double) p.apvts.state.getChildWithName ("MODULATION").getChild (0)["depth"]; };
+    {
+        Rich p;
+        p.setStateInformation (loud.getData(), (int) loud.getSize());
+        st::pumpMessages (0.02);
+        p.restored = 0;
+        Watcher watcher;
+        p.apvts.state.addListener (&watcher);
+        p.uiState.addListener (&watcher);
+        give (p, dark);
+        check (near (p.plain ("freq"), 200.0f, 0.01f) && near (p.plain ("gain"), 0.0f) && near (p.routeDepth(), 0.5f), "the sound has its values and its modulation at once");
+        check (p.presets.getCurrentName() == "Loud" && p.uiState["tab"] == "tab 1" && p.restored == 0, "the trees still are what they were");
+        check (p.getProgramName (0) == "Dark" && p.copyUiState()["tab"] == "tab 2", "the host is told the new name, and the new window can be asked for");
+        elsewhere ([&] { p.set ("time", 1234.0f); });
+        juce::String away, before;
+        elsewhere ([&] { away = describe (p.saved().get()); before = describe (rounded (p.saved()).get()); });
+        check (away.contains ("Dark") && away.contains ("tab 2") && away.contains ("1234"), "saved right then, it is the new session with what the host has changed since");
+        st::pumpMessages (0.02);
+        check (watcher.elsewhere == 0, "the trees are changed by the message thread alone (" + juce::String (watcher.elsewhere.load()) + " times by the host's)");
+        check (p.restored == 1 && p.presets.getCurrentName() == "Dark" && p.presets.getCurrentIndex() == 2 && p.uiState["tab"] == "tab 2" && near (p.getUiScale(), 1.5f)
+               && near ((float) depthOf (p), 0.5f), "then they have it");
+        check (near (p.plain ("time"), 1234.0f, 0.01f) && near (p.plain ("freq"), 200.0f, 0.01f) && ! p.undoManager.canUndo(), "what the host has changed since stays, with nothing to undo");
+        const auto here = describe (rounded (p.saved()).get());
+        check (here == before, "and it saves the same" + (here == before ? juce::String() : "\n--- before\n" + before + "\n--- now\n" + here));
+        p.apvts.state.removeListener (&watcher);
+        p.uiState.removeListener (&watcher);
+    }
+    {
+        Rich p;
+        give (p, loud);
+        give (p, dark);
+        const auto here = describe (p.saved().get());
+        check (here.contains ("Dark") && p.presets.getCurrentName() == "Dark" && p.uiState["tab"] == "tab 2", "saved on the message thread before it has heard of two of them: the last one");
+        st::pumpMessages (0.02);
+        check (p.restored == 1 && describe (p.saved().get()) == here, "it is told once, and nothing changes");
+    }
+    {
+        Rich p;
+        give (p, dark);
+        p.presets.loadPreset (1);
+        st::pumpMessages (0.02);
+        check (p.presets.getCurrentName() == "Loud" && near (p.plain ("gain"), 6.0f) && near (p.plain ("freq"), 1000.0f, 0.1f) && near (p.routeDepth(), 0.0f) && p.uiState["tab"] == "tab 2",
+               "a preset loaded in between counts, with the session's window");
+    }
+    {
+        Rich p;
+        p.presets.loadPreset (1);
+        give (p, dark);
+        p.ab.toggle();                  // B starts as a copy
+        p.set ("freq", 5000.0f);
+        p.ab.toggle();
+        st::pumpMessages (0.02);
+        check (p.presets.getCurrentName() == "Dark" && near (p.plain ("freq"), 200.0f, 0.01f) && near (p.routeDepth(), 0.5f), "A/B in between: A is the session");
+    }
+    {
+        Rich p;
+        p.set ("gain", -6.0f);
+        p.settle();
+        p.undoManager.beginNewTransaction();
+        p.set ("gain", -12.0f);
+        p.apvts.copyState();
+        give (p, dark);
+        p.undoLastStep();
+        check (near (p.plain ("gain"), 0.0f) && p.presets.getCurrentName() == "Dark", "undo in between takes nothing of the session back");
+    }
+    {
+        const auto only = [] (const juce::MemoryBlock& m, const char* gone)
+        {
+            auto xml = juce::AudioProcessor::getXmlFromBinary (m.getData(), (int) m.getSize());
+            xml->deleteAllChildElementsWithTagName (gone);
+            juce::MemoryBlock out;
+            juce::AudioProcessor::copyXmlToBinary (*xml, out);
+            return out;
+        };
+        Rich p;
+        p.setStateInformation (loud.getData(), (int) loud.getSize());
+        give (p, only (dark, "UI"));
+        juce::String away;
+        elsewhere ([&] { away = describe (p.saved().get()); });
+        check (away.contains ("Dark") && away.contains ("tab 1"), "a session without a window: saved with the one there is");
+        st::pumpMessages (0.02);
+        check (p.presets.getCurrentName() == "Dark" && p.uiState["tab"] == "tab 1", "and that one stays");
+        p.setStateInformation (loud.getData(), (int) loud.getSize());
+        give (p, only (dark, "STATE"));
+        check (p.getProgramName (0) == "Loud", "one with nothing but a window leaves the name");
+        st::pumpMessages (0.02);
+        check (p.presets.getCurrentName() == "Loud" && near (p.plain ("gain"), 6.0f) && near (p.routeDepth(), 0.25f) && p.uiState["tab"] == "tab 2", "and the sound");
+        elsewhere ([&] { p.setStateInformation ("rubbish", 7); p.setStateInformation (nullptr, 0); });
+        st::pumpMessages (0.02);
+        check (p.presets.getCurrentName() == "Loud", "rubbish is none");
+    }
+    {
+        Rich p;
+        p.learned = "a noise";
+        juce::String away;
+        elsewhere ([&] { away = describe (p.saved().get()); });
+        check (away.contains ("a noise") && describe (p.saved().get()).contains ("a noise") && ! p.uiState.hasProperty ("learned"), "what only the sound knows is saved on any thread, and the live window is left alone");
+    }
+    {
+        struct Editor : st::EditorBase
+        {
+            explicit Editor (Rich& r) : EditorBase (r, 600, 400), tab (r.uiState["tab"].toString()) { relayout(); }
+            void layout (juce::Rectangle<int>) override {}
+            juce::String tab;
+        };
+        Rich p;
+        give (p, dark);
+        Editor editor (p);
+        check (editor.tab == "tab 2", "a window opened in between starts as the session left it");
+        {
+            auto gone = std::make_unique<Rich>();
+            give (*gone, loud);
+        }
+        st::pumpMessages (0.02);
+        check (true, "an instance removed in between isn't told");
+    }
+}
+
 /** Some hosts restore on a thread of their own while the window is open. What goes wrong there is a use of freed memory, which a
     normal build may survive: run this one with address and thread sanitizers too (docs/QUALITY.md). */
 void testRestoring()
 {
     std::printf ("Restoring on another thread\n");
-    struct Counting : Plugin
-    {
-        std::atomic<int> restored { 0 };
-        void stateRestored() override { restored.fetch_add (1, std::memory_order_relaxed); }     // (relaxed: it must not put the threads in order)
-    };
-    Counting p;
-    juce::MemoryBlock sessions[2];
-    for (int i = 0; i < 2; ++i)
-    {
-        p.presets.loadPreset (i + 1);
-        p.getStateInformation (sessions[i]);
-    }
+    Rich p;
+    const juce::MemoryBlock sessions[] = { p.session (1), p.session (2) };
     const auto restore = [&] (int i) { p.setStateInformation (sessions[i].getData(), (int) sessions[i].getSize()); };
-    const auto isWrong = [] (const juce::String& name) { return name != "Loud" && name != "Dark"; };
+    const auto kept = p.presets.getUserDirectory().getChildFile (juce::String ("Kept") + st::PresetManager::fileExtension);
 
     for (const bool busy : { false, true })
     {
-        const juce::String when = busy ? " (while the host saves and automates, and presets are loaded)" : "";
+        const juce::String when = busy ? " (while the host saves and automates, and the window edits)" : "";
         std::atomic<bool> stop { false };
         std::atomic<int> wrong { 0 };
-        int restores = 0, loads = 0, reads = 0;
-        p.restored = 0;
+        int restores = 0, rounds = 0;
 
         std::thread host ([&]
         {
             juce::MemoryBlock saved;
             for (; ! stop; ++restores)
             {
-                while (restores > p.restored.load (std::memory_order_relaxed) + 100 && ! stop) std::this_thread::yield();   // the message thread keeps up
                 restore (restores % 2);
                 for (int i = 0; busy && i < 10; ++i)
                 {
-                    if (isWrong (p.getProgramName (0))) ++wrong;
+                    const auto name = p.getProgramName (0);
+                    if (name != "Loud" && name != "Dark" && name != "Kept") ++wrong;
                     p.getStateInformation (saved);
                 }
+                std::this_thread::sleep_for (std::chrono::microseconds (50));
             }
         });
         std::thread automation ([&]
@@ -363,24 +548,41 @@ void testRestoring()
         });
 
         const auto end = juce::Time::getMillisecondCounterHiRes() + gSeconds * 1000.0;
-        while (juce::Time::getMillisecondCounterHiRes() < end)
+        for (; juce::Time::getMillisecondCounterHiRes() < end; ++rounds)
         {
-            for (int i = 0; i < 200; ++i, ++reads)
-                if (isWrong (p.presets.getCurrentName())) ++wrong;
-            if (busy && p.presets.loadPreset (1 + loads % 2)) ++loads;
+            for (int i = 0; i < 100; ++i) wrong += p.look();
+            if (busy)
+            {
+                switch (rounds % 8)
+                {
+                    case 0: p.presets.loadPreset (1 + rounds / 8 % 2); break;
+                    case 1: p.matrix.addRouting (Rich::macro, "freq", 0.75f); break;
+                    case 2: p.uiState.setProperty ("tab", "tab " + juce::String (rounds), nullptr); break;
+                    case 3: p.undoLastStep(); break;
+                    case 4: p.undoManager.redo(); break;
+                    case 5: p.ab.toggle(); break;
+                    case 6: p.matrix.removeRouting (Rich::macro, "freq"); break;
+                    case 7: if (rounds % 64 == 7) p.presets.saveUserPreset ("Kept"); break;
+                    default: break;
+                }
+            }
             st::pumpMessages (0.001);
         }
         stop = true;
         automation.join();
         host.join();
+        st::pumpMessages (0.05);
+        p.restored = 0;
         std::thread ([&] { restore (1); ++restores; }).join();
-        for (int i = 0; i < 500 && p.restored < restores + loads; ++i) st::pumpMessages (0.01);
+        for (int i = 0; i < 500 && p.restored == 0; ++i) st::pumpMessages (0.01);
 
-        check (restores > 10 && reads > 10 && wrong == 0, juce::String (restores) + " restores, " + juce::String (reads) + " reads of the preset's name, " + juce::String (wrong.load()) + " wrong" + when);
-        check (p.restored == restores + loads, "the message thread hears of every one" + when);
-        check (p.presets.getCurrentName() == "Dark" && p.presets.getCurrentIndex() == 2, "the last session's preset is the current one" + when);
+        check (restores > 10 && rounds > 10 && wrong == 0, juce::String (restores) + " restores, " + juce::String (rounds * 100) + " looks at everything, " + juce::String (wrong.load()) + " wrong" + when);
+        check (p.restored > 0 && p.presets.getCurrentName() == "Dark" && p.presets.getCurrentIndex() == 2, "the last session's preset is the current one" + when);
         check (near (p.plain ("freq"), 200.0f, 0.01f) && ! p.undoManager.canUndo(), "its values are set, and there is nothing to undo" + when);
+        const auto route = p.matrix.getRouting (Rich::macro, "freq");
+        check (route.has_value() && near (route->depth, 0.5f) && p.uiState["tab"] == "tab 2" && near (p.getUiScale(), 1.5f), "its modulation and its window, too" + when);
     }
+    kept.deleteFile();
 }
 
 //==============================================================================
@@ -990,7 +1192,7 @@ int main (int argc, char** argv)
     }
     {
         juce::ScopedJuceInitialiser_GUI juceInit;
-        const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "restore", testRestoring }, { "undo", testUndo }, { "prompt", testPrompt },
+        const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "arrival", testArrival }, { "restore", testRestoring }, { "undo", testUndo }, { "prompt", testPrompt },
                                                             { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased }, { "multiview", testMultiView } };
         for (const auto& [name, test] : parts)
             if (only.isEmpty() || only.contains (name)) test();

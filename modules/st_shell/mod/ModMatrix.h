@@ -35,7 +35,8 @@ struct SourceInfo
     Persistence
     Routings live in a "MODULATION" child of apvts.state, so they are part of presets, sessions,
     A/B slots and undo (edits go through apvts.undoManager). replaceState() is detected and the
-    routing table is rebuilt automatically.
+    routing table is rebuilt automatically. In a st::ProcessorBase, a session that the host restores on
+    another thread is heard at once, before apvts.state has it.
 
     Typical audio callback:
         matrix.setTransport (*getPlayHead()->getPosition());
@@ -44,7 +45,7 @@ struct SourceInfo
             matrix.advance (n);
             float drive = matrix.getModulatedPlain (driveTarget);
 */
-class ModMatrix : public juce::ChangeBroadcaster, private juce::ValueTree::Listener
+class ModMatrix : public juce::ChangeBroadcaster, private juce::ValueTree::Listener, private SessionListener
 {
 public:
     /** Adds the host-automatable source parameters (LFO/ENV/macro) to a layout. */
@@ -226,7 +227,7 @@ private:
     std::unique_ptr<std::atomic<float>[]> uiSourceValues;
     std::map<juce::String, int> targetLookup;
 
-    // Message-thread routing cache (also written from whichever thread calls replaceState)
+    // Message-thread routing cache (also written by the thread that restores a session)
     mutable juce::CriticalSection routingLock;
     std::vector<Routing> routings;
     juce::Array<juce::Colour> palette;
@@ -235,7 +236,10 @@ private:
     juce::ValueTree getOrCreateModTree();
     juce::ValueTree findRoutingTree (SourceId, const juce::String& paramId) const;
     juce::StringArray getVisibleKeys() const;
+    /** Reads the routings from a MODULATION tree. */
+    void rebuildFrom (const juce::ValueTree& modulation);
     void rebuildFromState();
+    void sessionArrived (const juce::ValueTree& state) override;
     float nextRandom() noexcept;
     void updateLfo (int i, int numSamples) noexcept;
     void applyPendingRoutes() noexcept;

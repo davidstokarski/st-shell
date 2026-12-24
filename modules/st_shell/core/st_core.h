@@ -11,6 +11,7 @@
 #include "Platform.h"
 #include "Brand.h"
 #include "Params.h"
+#include "SessionListener.h"
 #include "Simd.h"
 #include "Metering.h"
 #include "LevelHistory.h"

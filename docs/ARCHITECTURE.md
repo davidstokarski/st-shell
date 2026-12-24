@@ -7,7 +7,7 @@ before it:
 
 | Layer | Contents |
 |---|---|
-| `core/` | `st::params` (ranges, formatters, builders, `Ref`), `MeterSource`, `AnalyzerSource`, `SpectrumAnalyzer` |
+| `core/` | `st::params` (ranges, formatters, builders, `Ref`), `MeterSource`, `AnalyzerSource`, `SpectrumAnalyzer`, `SessionListener` |
 | `dsp/` | `st::dsp`: `Biquad`, `Svf`, `TiltFilter`, `OnePole`, `DcBlocker`, `Crossover` (LR 12/24/48, ≤8 bands), `eq::` analog-matched EQ design + `EqCascade`, `PartitionedConvolver`, `UpDownCompressor`, `Oversampler` (1–16x, optionally to 64x), `DelayLine`, `EnvelopeFollower`, `Reverb` (8 types), `LinearSmoother`, utils |
 | `mod/` | `st::mod::ModMatrix` (LFOs, envelope followers, macros, routings in `apvts.state`) |
 | `state/` | `ProcessorBase`, `PresetManager`, `ABCompare` |
@@ -56,11 +56,17 @@ compiled, so **register new files in the aggregator** or they won't build. On Ap
 - Loading a preset/A-B/session calls `apvts.replaceState`; listen to state changes rather than caching values.
 - Hosts save on any thread. `getStateInformation` away from the message thread doesn't touch the live trees: it takes the
   parameters' atomics and a copy of everything else that `ProcessorBase` renews with every change. So change `apvts.state` and
-  `uiState` on the message thread, and what is in them is saved. A plug-in that overrides it to add something of its own must
-  not flush or edit the trees there.
-- Some hosts restore on a thread of their own, too, with the window open. Only `apvts.copyState()` and `apvts.replaceState()` hold
-  JUCE's lock: a property read straight from `apvts.state`, or `undoManager.clearUndoHistory()`, can meet a tree or a history
-  that is just being freed. Read from a copy, as `PresetManager::getCurrentName()` does.
+  `uiState` on the message thread, and what is in them is saved. What only the sound knows (a learned noise profile) is added in
+  `addToSession (window)`, a copy, not in `uiState` from there.
+- Some hosts restore on a thread of their own, too, with the window open. **`apvts.state`, `uiState` and the undo history belong to
+  the message thread, which may read them directly for that reason**: a session restored elsewhere only gives the sound its values
+  and routes at once (the host may bounce right away) and waits. The message thread puts it into the trees a moment later, then
+  calls `stateRestored()`. Until then the waiting session is what is saved.
+  - Never call `apvts.replaceState()` or `apvts.copyState()` away from the message thread.
+  - An override of `setStateInformation` runs on the host's thread: read `copyUiState()` there, not `uiState`, and leave everything
+    that is only looked at to `stateRestored()`.
+  - A sound that needs more of the state than its parameters is a `st::SessionListener` (as `ModMatrix` is, by itself).
+  - Replace the whole state with `ProcessorBase::replaceStateOf (apvts, tree)`, as presets and A/B do: it keeps the order.
 - Values reach the state, and with it the undo history, a moment after the parameters. `undoManager.takeValues()` (or
   `apvts.copyState()`) writes them now, on the message thread; the controls do it at both ends of a gesture.
 

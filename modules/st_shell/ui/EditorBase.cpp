@@ -414,6 +414,7 @@ void HeaderBar::showSettingsMenu()
 EditorBase::EditorBase (ProcessorBase& p, int w, int h)
     : AudioProcessorEditor (p), processorBase (p), header (p), designW (w), designH (h), content (*this)
 {
+    p.takeSession();        // (a host may open the window right after restoring: it finds the session's selections)
     setLookAndFeel (&lnf);
     content.setLookAndFeel (&lnf);
     addAndMakeVisible (content);
