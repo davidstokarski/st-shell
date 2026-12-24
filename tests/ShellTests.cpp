@@ -1,6 +1,6 @@
 // ST Shell tests of what every plug-in shares around its sound: saving, undo, factory presets, the header, prompts, typed values
 // and eased values. Console app; exit code = number of failed checks.
-//   StShellTests [--only part,part] [--seconds n]      parts: header save restore undo prompt typed presets eased
+//   StShellTests [--only part,part] [--seconds n] [--shots folder]      parts: header save restore undo prompt typed presets eased multiview
 //   (seconds: how long the restore test goes on, twice)
 
 #include <st_shell/st_shell.h>
@@ -16,6 +16,7 @@ namespace
 {
 int gChecks = 0, gFailures = 0;
 double gSeconds = 0.5;
+juce::String gShots;
 
 void check (bool ok, const juce::String& what)
 {
@@ -726,6 +727,255 @@ void testEased()
     still.setTarget (0.6f);
     check (still.tick (0.0) && juce::exactlyEqual (still.current, 0.5f), "no time, no way");
 }
+
+//==============================================================================
+/** An instance on a track whose card has a handle and five knobs. */
+struct OnTrack : Plugin
+{
+    struct View : st::CardView
+    {
+        explicit View (OnTrack& p) : CardView (p), plug (p) {}
+        OnTrack& plug;
+        int menus = 0;
+        void paintPicture (juce::Graphics& g, juce::Rectangle<float> r, Mode m) override
+        {
+            if (m != Mode::small) st::card::grid (g, r, m == Mode::open);
+            g.setColour (st::Theme::get().curve);
+            const float y = r.getCentreY() - plug.plain ("gain");
+            g.strokePath (st::card::line (60, [&] (float x) { return juce::Point<float> (r.getX() + x * r.getWidth(), y + 12.0f * std::sin (9.0f * x)); }), juce::PathStrokeType (2.0f));
+            if (m != Mode::small) st::card::pill (g, { r.getCentreX(), y }, st::Theme::get().modulation, true, m == Mode::open);
+        }
+        Heading getHeading() const override { return { "Bell", "1 of 2", st::Theme::get().modulation, [this] { ++const_cast<View*> (this)->menus; } }; }
+        std::vector<Handle> getHandles (juce::Rectangle<float> r) const override
+        {
+            const float cy = r.getCentreY();
+            return { { juce::Rectangle<float> (34.0f, 20.0f).withCentre ({ r.getCentreX(), cy - plug.plain ("gain") }), "Gain", nullptr, plug.apvts.getParameter ("gain"),
+                       {}, [cy] (float y) { return cy - y; }, {} } };
+        }
+        std::vector<KnobSpec> getKnobs() const override
+        {
+            std::vector<KnobSpec> k;
+            for (auto [id, name] : { std::pair<const char*, const char*> { "freq", "Freq" }, { "gain", "Gain" }, { "mix", "Mix" }, { "time", "Time" }, { "ratio", "Ratio" } })
+                k.push_back ({ plug.apvts.getParameter (id), name, {}, false, {} });
+            return k;
+        }
+    };
+
+    OnTrack (const juce::String& track, const juce::String& words = {}) : style (words)
+    {
+        juce::AudioProcessor::TrackProperties t;
+        t.name = track;
+        updateTrackProperties (t);
+    }
+    juce::String style;
+    std::unique_ptr<juce::Component> createStripView() override { return std::make_unique<View> (*this); }
+    int getStripWidth (int h) const override { return st::CardView::widthFor (h, 1.0f, 5); }
+    st::InstanceRegistry::Card getCard() const override { return { "Test", "M1.5 10.5C5 10.5 5.6 4 8.6 4S11.6 13 14 13S16 10.5 16.5 10.5", style }; }
+    juce::RangedAudioParameter* getCardBypass() const override { return apvts.getParameter ("strict"); }
+};
+
+void shoot (juce::Component& c, const char* name)
+{
+    if (gShots.isEmpty()) return;
+    const auto file = juce::File (gShots).getChildFile (juce::String ("multiview-") + name + ".png");
+    file.getParentDirectory().createDirectory();
+    file.deleteFile();
+    juce::FileOutputStream out (file);
+    juce::PNGImageFormat().writeImageToStream (c.createComponentSnapshot (c.getLocalBounds(), true, 2.0f), out);
+}
+
+void testMultiView()
+{
+    std::printf ("Multiview\n");
+    using MV = st::MultiView;
+    {
+        auto& t = st::Theme::get();     // as the plug-ins look
+        t.style = st::Theme::Style::silk;
+        t.bg0 = juce::Colour (0xff111013);  t.bg1 = juce::Colour (0xff18171b);  t.bg2 = juce::Colour (0xff232228);  t.displayTop = juce::Colour (0xff27252c);
+        t.text = juce::Colour (0xffeeedf1);  t.textDim = juce::Colour (0xffa3a1aa);  t.textFaint = juce::Colour (0xff8f8d97);
+        t.curve = juce::Colour (0xfff5f1ec);  t.accent = juce::Colour (0xffc9c6d3);
+    }
+    std::vector<std::unique_ptr<OnTrack>> all;
+    for (int i = 0; i < 24; ++i)
+        for (int k = 0; k <= i % 5; ++k)
+            all.push_back (std::make_unique<OnTrack> ("Track " + juce::String (i + 1), i == 7 && k == 1 ? "Warm Valve" : ""));
+    auto uid = [&] (size_t i) { return all[i]->getInstanceUid(); };
+
+    Window window;
+    window.getPeer()->setBounds ({ 0, 0, 1040, 620 }, false);
+    window.setBounds (0, 0, 1040, 620);
+    auto* mv = new MV (*all[3]);          // (the window deletes it)
+    window.addAndMakeVisible (mv);
+    mv->setBounds (0, 0, 1040, 620);
+    mv->setSmallCards (false);
+    auto settle = [&] { for (int i = 0; i < 40; ++i) mv->tick (0.02); };
+    settle();
+    check (mv->getNumRows() == 24 && mv->getNumModules() == (int) all.size(), "a row for every track, a card for every plug-in");
+    shoot (*mv, "rows");
+
+    // the bar: every pixel scrolled moves it a little, never back, never in jumps, over exactly what is on screen
+    {
+        const float max = mv->getMaxScroll();
+        float least = 1.0e9f, most = 0.0f, listMost = 0.0f;
+        mv->setScroll (0.0f);
+        auto last = mv->getListBar();
+        const float firstTop = last.getStart();
+        float lastList = mv->getListScroll();
+        for (float y = 1.0f; y <= max; y += 1.0f)
+        {
+            mv->setScroll (y);
+            const auto now = mv->getListBar();
+            const float d = (now.getStart() + now.getEnd() - last.getStart() - last.getEnd()) * 0.5f;
+            least = juce::jmin (least, d);
+            most = juce::jmax (most, d);
+            listMost = juce::jmax (listMost, mv->getListScroll() - lastList);
+            last = now;
+            lastList = mv->getListScroll();
+        }
+        check (max > 500.0f && least > 0.02f && most < 1.0f, "the bar moves with every pixel, smoothly (" + juce::String (least, 3) + " to " + juce::String (most, 3) + " px)");
+        check (listMost > 0.0f && listMost < 1.0f && lastList > 10.0f, "a long track list scrolls along to its end (" + juce::String (lastList, 0) + " px)");
+        check (last.getEnd() - lastList <= 572.5f && firstTop < 10.0f, "the bar ends at the list's end");
+        mv->setScroll (0.0f);
+    }
+    // the list: a click glides to the track, dragging the bar scrolls
+    {
+        auto* list = &mv->getTrackList();
+        window.click (*list, { 60.0f, 400.0f });
+        mv->tick (0.05);
+        const float underway = mv->getScroll();
+        settle();
+        check (underway > 0.0f && underway < mv->getScroll() && mv->getScroll() > 400.0f, "a click in the list glides there");
+        mv->setScroll (0.0f);
+        const auto bar = mv->getListBar();
+        const juce::Point<float> from (60.0f, bar.getStart() + 10.0f);
+        const auto down = st::testing::mouseEvent (*list, from);
+        list->mouseDown (down);
+        float worst = 0.0f;
+        for (float d = 4.0f; d <= 200.0f; d += 4.0f)
+        {
+            const auto e = down.withNewPosition (from.translated (0.0f, d));
+            list->mouseDrag (e);
+            worst = juce::jmax (worst, std::abs (mv->getListBar().getStart() - mv->getListScroll() - bar.getStart() - d));
+        }
+        list->mouseUp (down.withNewPosition (from.translated (0.0f, 200.0f)));
+        check (worst < 1.6f && mv->getScroll() > 300.0f, "the bar stays under the pointer while dragged (off by " + juce::String (worst, 2) + " px)");
+        mv->setScroll (0.0f);
+    }
+
+    // the search, typed as in a real window
+    {
+        auto* field = childOf<juce::TextEditor> (*mv);
+        auto typeKeys = [&] (const char* s) { for (; *s != 0; ++s) window.getPeer()->handleKeyPress ((int) *s, (juce::juce_wchar) *s); st::pumpMessages (0.03); };
+        window.click (*field, { 30.0f, 8.0f });
+        check (field->hasKeyboardFocus (true), "a click in the search gives it the keyboard");
+        typeKeys ("track 12");
+        int shown = 0;
+        for (int i = 0; i < 24; ++i) shown += mv->isRowShown (i) ? 1 : 0;
+        check (field->getText() == "track 12" && shown == 1 && mv->isRowShown (11), "typing finds the track");
+        settle();
+        shoot (*mv, "search");
+        window.getPeer()->handleKeyPress (juce::KeyPress::escapeKey, 0);
+        st::pumpMessages (0.03);
+        check (field->isEmpty() && mv->isRowShown (0), "Esc clears it");
+        typeKeys ("warm va");
+        shown = 0;
+        for (int i = 0; i < 24; ++i) shown += mv->isRowShown (i) ? 1 : 0;
+        check (shown == 1 && mv->isRowShown (7), "a style finds the track it is on");
+        settle();
+        shoot (*mv, "search-style");
+        mv->setSearch ("nothing like it");
+        shoot (*mv, "search-none");
+        mv->setSearch ({});
+        settle();
+    }
+
+    // opening a card: it widens in its row, the others fold, the row stays about where it was
+    const size_t third = 6 + 2, other = 6;     // (track 4 has instances 6..9)
+    auto* card = mv->getModuleComponent (uid (third))->getParentComponent();
+    auto* neighbour = mv->getModuleComponent (uid (other))->getParentComponent();
+    const int before = card->getWidth(), y0 = window.getLocalPoint (card, juce::Point<int>()).y;
+    window.click (*card, { 60.0f, 60.0f });
+    check (mv->getOpenCard() == uid (third), "a click opens a card");
+    int widest = before;
+    bool steady = true;
+    for (int i = 0; i < 30; ++i)
+    {
+        mv->tick (0.016);
+        steady = steady && card->getWidth() >= widest;
+        widest = juce::jmax (widest, card->getWidth());
+        if (i == 9) shoot (*mv, "opening");
+    }
+    settle();
+    const int y1 = window.getLocalPoint (card, juce::Point<int>()).y;
+    check (steady && card->getWidth() > 600 && neighbour->getWidth() == 34 && card->getHeight() == 148 && y1 <= y0, "it widens steadily, the others fold to tabs");
+    shoot (*mv, "open");
+    {
+        auto* view = dynamic_cast<OnTrack::View*> (mv->getModuleComponent (uid (third)));
+        check (view != nullptr && view->getMode() == st::CardView::Mode::open && view->getKnob (0) != nullptr && view->getKnob (0)->isVisible(), "its knobs are there");
+        // the handle, with the mouse
+        const auto h = view->getHandlesNow()[0].area.getCentre();
+        const float g0 = all[third]->plain ("gain");
+        const auto down = st::testing::mouseEvent (*view, h);
+        view->mouseDown (down);
+        view->mouseDrag (down.withNewPosition (h.translated (0.0f, 10.0f)));
+        view->mouseUp (down.withNewPosition (h.translated (0.0f, 10.0f)));
+        check (near (all[third]->plain ("gain"), g0 - 10.0f, 0.05f), "a handle follows the pointer");
+        all[third]->undoLastStep();
+        check (near (all[third]->plain ("gain"), g0, 0.05f), "one undo takes the drag back");
+        window.click (*view, view->headingArea().getTopLeft().translated (12.0f, 10.0f));
+        check (view->menus == 1 && mv->getOpenCard() == uid (third), "the chip opens its menu, the card stays open");
+    }
+    window.click (*neighbour, { 10.0f, 80.0f });
+    settle();
+    check (mv->getOpenCard() == uid (other) && card->getWidth() == 34 && neighbour->getWidth() > 600, "a click on a tab opens that one instead");
+    window.click (*mv, { 40.0f, 600.0f });
+    settle();
+    check (mv->getOpenCard() == 0 && card->getWidth() == before, "a click anywhere else closes it");
+    mv->openCard (uid (third));
+    settle();
+    int closed = 0;
+    mv->onClose = [&] { ++closed; };
+    mv->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+    settle();
+    check (mv->getOpenCard() == 0 && closed == 0, "Esc closes the card first");
+    mv->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+    check (closed == 1, "then the multiview");
+
+    // the power button works on a closed card (the first row's only one is wide)
+    {
+        auto* wide = mv->getModuleComponent (uid (0))->getParentComponent();
+        all[0]->set ("strict", 0.0f);
+        window.click (*wide, { (float) wide->getWidth() - 17.0f, 16.0f });
+        check (all[0]->plain ("strict") > 9.0f && mv->getOpenCard() == 0, "the power button bypasses without opening");
+        settle();
+        shoot (*mv, "bypassed");
+        window.click (*wide, { (float) wide->getWidth() - 17.0f, 16.0f });
+        check (all[0]->plain ("strict") < 1.0f, "and turns it on again");
+    }
+    // small cards, a pin, no list, a small window
+    mv->setSmallCards (true);
+    settle();
+    mv->setRowPinned (4, true);
+    settle();
+    check (mv->isRowPinned (0) && card->getHeight() == 56, "every card small, a pinned track on top");
+    shoot (*mv, "small");
+    mv->openCard (uid (0));
+    settle();
+    shoot (*mv, "small-open");
+    mv->openCard (0, false);
+    mv->setRowPinned (0, false);
+    mv->setSmallCards (false);
+    mv->setSize (640, 420);
+    settle();
+    mv->openCard (uid (third), false);
+    settle();
+    shoot (*mv, "narrow");
+    // an instance that goes away while its card is open
+    all.erase (all.begin() + (std::ptrdiff_t) third);
+    st::pumpMessages (0.05);
+    settle();
+    check (mv->getOpenCard() == 0 && mv->getNumModules() == (int) all.size(), "a plug-in that is removed takes its open card along");
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -735,12 +985,13 @@ int main (int argc, char** argv)
     for (int i = 1; i + 1 < argc; ++i)
     {
         if (juce::String (argv[i]) == "--only") only.addTokens (argv[i + 1], ",", {});
+        if (juce::String (argv[i]) == "--shots") gShots = juce::File::getCurrentWorkingDirectory().getChildFile (argv[i + 1]).getFullPathName();
         if (juce::String (argv[i]) == "--seconds") gSeconds = juce::String (argv[i + 1]).getDoubleValue();
     }
     {
         juce::ScopedJuceInitialiser_GUI juceInit;
         const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "restore", testRestoring }, { "undo", testUndo }, { "prompt", testPrompt },
-                                                            { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased } };
+                                                            { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased }, { "multiview", testMultiView } };
         for (const auto& [name, test] : parts)
             if (only.isEmpty() || only.contains (name)) test();
     }

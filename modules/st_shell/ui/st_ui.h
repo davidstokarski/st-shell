@@ -21,4 +21,5 @@
 
 #include "Popover.h"
 #include "UpdateNotice.h"
+#include "CardView.h"
 #include "MultiView.h"

@@ -106,12 +106,22 @@ public:
     /** Process-unique id in the instance registry (0 if not registered). */
     uint64_t getInstanceUid() const;
 
-    /** The compact module this instance shows in the multiview (st::MultiView), or null for none. It may be
-        created by another plug-in's multiview and is then rendered off screen and driven by forwarded mouse
+    /** What this instance shows on its card in the multiview (st::MultiView), or null for none: an st::CardView. It may
+        be created by another plug-in's multiview and is then rendered off screen and driven by forwarded mouse
         events: keep it to knobs, displays and buttons (no text entry), and don't capture the mouse. */
     virtual std::unique_ptr<juce::Component> createStripView() { return nullptr; }
-    /** Width of the module at a given height. */
+    /** Its width at a given height. The multiview gives a card the room there is and only takes this as its share of it (at the
+        height of a closed card); the multiviews of older ST plug-ins show the module at exactly this width. */
     virtual int getStripWidth (int height) const { return height * 2; }
+    /** The card's short name (empty = the plug-in's without "ST"), its glyph (SVG path in an 18 x 18 box) and what the search
+        finds it by besides that (styles, names). Asked for a few times a second. */
+    virtual InstanceRegistry::Card getCard() const { return {}; }
+    /** What the card's power button switches, or null for no button. */
+    virtual juce::RangedAudioParameter* getCardBypass() const
+    {
+        if (auto* host = dynamic_cast<juce::RangedAudioParameter*> (getBypassParameter())) return host;
+        return apvts.getParameter ("bypass");
+    }
 
 protected:
     /** Call at the start of prepareToPlay to set up meters and analysers. */

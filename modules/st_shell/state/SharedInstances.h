@@ -60,7 +60,19 @@ struct InstanceApi
     int (*render) (uint64_t view, uint32_t* pixels, int pixelW, int pixelH, int strideBytes, float scale);
     /** Forwards a mouse event (view coordinates). Returns 1 if consumed (a wheel the view didn't use returns 0). */
     int (*mouse) (uint64_t view, int type, float x, float y, uint32_t mods, float wheelX, float wheelY, int clicks);
+
+    // Appended later, so an owner built before them doesn't have them: only through supportsCards (api).
+    /** The instance's card in the multiview: short name ("EQ"), glyph (SVG path in an 18 x 18 box), words the search finds. */
+    void (*getCard) (void* ctx, char* name, int nameSize, char* glyph, int glyphSize, char* words, int wordsSize);
+    /** Bypass: set 1 / 0 turns it on / off, -1 only asks. Returns 1 = bypassed, 0 = working, -1 = the plug-in has none. */
+    int (*bypass) (void* ctx, int set);
 };
+
+/** The owner's binary knows getCard and bypass. */
+inline bool supportsCards (const InstanceApi* api) noexcept
+{
+    return api != nullptr && api->size >= sizeof (InstanceApi) && api->getCard != nullptr && api->bypass != nullptr;
+}
 
 struct Instance
 {

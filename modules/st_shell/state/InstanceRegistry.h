@@ -55,6 +55,18 @@ public:
     bool isAlive (uint64_t uid) const;
     uint64_t getUid (const ProcessorBase*) const;
 
+    /** What an instance's card in the multiview is called and looks like, and what the search finds it by. */
+    struct Card
+    {
+        juce::String name, glyph, words;
+        bool operator== (const Card&) const = default;
+    };
+    /** Of any instance in the process; one of an older ST plug-in only has a name. */
+    Card getCard (const Info&) const;
+    /** 1 = bypassed, 0 = working, -1 = can't be bypassed from outside. */
+    int getBypass (const Info&) const;
+    void setBypass (const Info&, bool shouldBeBypassed);
+
     /** Multiview pins (row keys, see MultiView), shared by every ST plug-in in the process: pin a track in one
         plug-in's multiview and it's pinned in all of them. Changes reach every binary's listeners
         (instancesChanged, async). In memory only (not saved with the session). */

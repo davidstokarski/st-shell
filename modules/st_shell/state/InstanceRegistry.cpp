@@ -339,8 +339,38 @@ namespace
         return used;
     }
 
+    void apiGetCard (void* ctx, char* name, int nameSize, char* glyph, int glyphSize, char* words, int wordsSize)
+    {
+        InstanceRegistry::Card card;
+        callOnMessageThread ([&] { card = static_cast<ProcessorBase*> (ctx)->getCard(); });
+        copyString (card.name, name, nameSize);
+        copyString (card.glyph, glyph, glyphSize);
+        copyString (card.words, words, wordsSize);
+    }
+
+    int apiBypass (void* ctx, int set)
+    {
+        int state = -1;
+        callOnMessageThread ([&]
+        {
+            auto* p = static_cast<ProcessorBase*> (ctx);
+            auto* prm = p->getCardBypass();
+            if (prm == nullptr) return;
+            const bool wanted = set > 0;
+            if (set >= 0 && wanted != (prm->getValue() > 0.5f))
+            {
+                p->undoManager.beginNewTransaction ("Bypass");
+                prm->beginChangeGesture();
+                prm->setValueNotifyingHost (wanted ? 1.0f : 0.0f);
+                prm->endChangeGesture();
+            }
+            state = prm->getValue() > 0.5f ? 1 : 0;
+        });
+        return state;
+    }
+
     const shared::InstanceApi localApi { (uint32_t) sizeof (shared::InstanceApi), apiGetInfo, apiCreateView, apiDestroyView,
-                                         apiPreferredWidth, apiSetViewSize, apiRender, apiMouse };
+                                         apiPreferredWidth, apiSetViewSize, apiRender, apiMouse, apiGetCard, apiBypass };
 }
 
 //==============================================================================
@@ -413,6 +443,29 @@ std::vector<InstanceRegistry::Info> InstanceRegistry::getAllInstances() const
         out.push_back (std::move (info));
     }
     return out;
+}
+
+InstanceRegistry::Card InstanceRegistry::getCard (const Info& info) const
+{
+    Card card;
+    if (shared::supportsCards (info.api) && isAlive (info.uid))
+    {
+        char name[64] = {}, glyph[1024] = {}, words[512] = {};
+        info.api->getCard (info.ctx, name, (int) sizeof (name), glyph, (int) sizeof (glyph), words, (int) sizeof (words));
+        card = { juce::String::fromUTF8 (name), juce::String::fromUTF8 (glyph), juce::String::fromUTF8 (words) };
+    }
+    if (card.name.isEmpty()) card.name = info.kind.startsWith ("ST ") ? info.kind.substring (3) : info.kind;
+    return card;
+}
+
+int InstanceRegistry::getBypass (const Info& info) const
+{
+    return shared::supportsCards (info.api) && isAlive (info.uid) ? info.api->bypass (info.ctx, -1) : -1;
+}
+
+void InstanceRegistry::setBypass (const Info& info, bool shouldBeBypassed)
+{
+    if (shared::supportsCards (info.api) && isAlive (info.uid)) info.api->bypass (info.ctx, shouldBeBypassed ? 1 : 0);
 }
 
 int InstanceRegistry::getNumInstances() const
