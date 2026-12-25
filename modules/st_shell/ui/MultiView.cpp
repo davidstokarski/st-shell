@@ -1203,12 +1203,13 @@ void MultiView::paint (juce::Graphics& g)
     g.fillRect (header);
     paint::fadedLine (g, header.getBottomLeft().translated (0.0f, -0.5f), header.getBottomRight().translated (0.0f, -0.5f), juce::Colours::white.withAlpha (0.08f), 1.0f, 0.06f);
 
+    // the same whites as the plug-in's name in its own header
     g.setFont (fonts::bold (14.0f));
-    g.setColour (t.text);
+    g.setColour (t.text.withAlpha (0.85f));
     g.drawText ("ST", header.withTrimmedLeft (16.0f), juce::Justification::centredLeft, false);
     float x = 16.0f + fonts::stringWidth (fonts::bold (14.0f), "ST") + 5.0f;
     g.setFont (fonts::medium (14.0f));
-    g.setColour (t.accent);
+    g.setColour (t.text.withAlpha (0.65f));
     g.drawText (options.title, header.withTrimmedLeft (x), juce::Justification::centredLeft, false);
     x += fonts::stringWidth (fonts::medium (14.0f), options.title) + 12.0f;
 
