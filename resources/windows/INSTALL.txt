@@ -1,7 +1,8 @@
 @PRODUCT@ @VERSION@ for Windows (64-bit)
 
-1. Double-click Install.cmd, or copy "@PRODUCT@.vst3" to
+1. Double-click Install.cmd, or copy the whole folder "@PRODUCT@.vst3" to
        C:\Program Files\Common Files\VST3\
+   (There is a file with the same name inside it. That file alone is not enough.)
 2. Rescan plug-ins in your DAW (or restart it).
 
 "@PRODUCT@.exe" is the same plug-in as a program of its own, for a quick try without a DAW.
