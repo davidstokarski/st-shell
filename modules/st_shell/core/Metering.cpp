@@ -517,7 +517,7 @@ juce::Path SpectrumAnalyzer::createPath (juce::Rectangle<float> b, float minDb, 
     return p;
 }
 
-void SpectrumAnalyzer::createOutline (juce::Rectangle<float> b, float minDb, float maxDb, float minHz, float maxHz, std::vector<juce::Point<float>>& out) const
+void SpectrumAnalyzer::createOutline (juce::Rectangle<float> b, float minDb, float maxDb, float minHz, float maxHz, std::vector<juce::Point<float>>& out, float tolerance) const
 {
     out.clear();
     // the points are evenly spaced in log (frequency), so in x as well
@@ -534,7 +534,8 @@ void SpectrumAnalyzer::createOutline (juce::Rectangle<float> b, float minDb, flo
     auto yAt = [&] (int i) { return top + (juce::jlimit (minDb - 6.0f, maxDb, levels[(size_t) i]) - maxDb) * perDb; };
 
     // Quadratic pieces from middle to middle of neighbouring points, bent towards the point between: split until a piece
-    // is flat to a fifth of a pixel.
+    // is flat to a tenth of a pixel (at the usual tolerance); then what isn't needed is left out again.
+    const float flat = 0.4f * tolerance;
     out.reserve ((size_t) (last - first) * 2 + 4);
     float before = yAt (first), here = yAt (first + 1), x = x0 + dx;
     out.push_back ({ x0, before });
@@ -544,7 +545,7 @@ void SpectrumAnalyzer::createOutline (juce::Rectangle<float> b, float minDb, flo
         const float next = yAt (i + 1);
         const float startY = 0.5f * (before + here), endY = 0.5f * (here + next);
         const float bend = std::abs (before - 2.0f * here + next) * 0.125f;   // from the straight line, in pixels
-        const int pieces = bend < 0.2f ? 1 : (bend < 0.8f ? 2 : (bend < 3.2f ? 4 : 8));
+        const int pieces = bend < flat ? 1 : (bend < 4.0f * flat ? 2 : (bend < 16.0f * flat ? 4 : 8));
         for (int k = 1; k < pieces; ++k)
         {
             const float t = (float) k / (float) pieces, u = 1.0f - t;
@@ -555,6 +556,33 @@ void SpectrumAnalyzer::createOutline (juce::Rectangle<float> b, float minDb, flo
         here = next;
     }
     out.push_back ({ x, here });
+    thinOut (out, tolerance - flat);
+}
+
+void SpectrumAnalyzer::thinOut (std::vector<juce::Point<float>>& line, float tolerance)
+{
+    if (line.size() < 3) return;
+    // from the last point that stays: the slopes that pass close enough to every point since
+    constexpr float any = std::numeric_limits<float>::max();
+    size_t kept = 0;
+    auto from = line[0];
+    float least = -any, most = any;
+    for (size_t i = 1; i < line.size(); ++i)
+    {
+        const auto p = line[i];
+        float dx = juce::jmax (1.0e-6f, p.x - from.x);
+        if (const float slope = (p.y - from.y) / dx; slope < least || slope > most)
+        {
+            from = line[++kept] = line[i - 1];     // (kept < i: nothing still needed is overwritten)
+            dx = juce::jmax (1.0e-6f, p.x - from.x);
+            least = -any;
+            most = any;
+        }
+        least = juce::jmax (least, (p.y - tolerance - from.y) / dx);
+        most = juce::jmin (most, (p.y + tolerance - from.y) / dx);
+    }
+    line[++kept] = line.back();
+    line.resize (kept + 1);
 }
 
 } // namespace st

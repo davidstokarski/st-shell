@@ -9,13 +9,17 @@
 //   load.run ("playing", true, true);
 //
 // Numbers are percent of one core. "window" is the message thread (analysers, drawing), "audio" the audio thread,
-// "all" the whole program: the graphics library's own threads are in there too.
+// "all" the whole program: the graphics library's own threads are in there too. On a Mac the instructions executed are the
+// steadier measure for comparing two versions: the processor time also changes with the clock and the kind of core.
 #include <st_shell/st_shell.h>
 #include "st_test_app.h"
 
 #if JUCE_MAC || JUCE_LINUX
  #include <ctime>
  #include <sys/resource.h>
+#endif
+#if JUCE_MAC
+ #include <libproc.h>
 #endif
 
 namespace st
@@ -50,12 +54,23 @@ namespace cputime
     inline double thread()  { return clock (CLOCK_THREAD_CPUTIME_ID); }
     inline double process() { return clock (CLOCK_PROCESS_CPUTIME_ID); }
    #endif
+
+    /** Instructions the whole program has executed, where the system counts them (else 0). Unlike the processor time they don't
+        depend on how fast the processor happens to run or on which kind of core: compare two versions by them. */
+    inline double instructions()
+    {
+       #if JUCE_MAC
+        rusage_info_v4 info {};
+        if (proc_pid_rusage (getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*> (&info)) == 0) return (double) info.ri_instructions;
+       #endif
+        return 0.0;
+    }
 }
 
 class LoadTest
 {
 public:
-    struct Result { double all = 0.0, window = 0.0, audio = 0.0, framesPerSecond = 0.0; };
+    struct Result { double all = 0.0, window = 0.0, audio = 0.0, framesPerSecond = 0.0, instructions = 0.0; };
 
     explicit LoadTest (juce::AudioProcessor& p, double rate = 48000.0, int block = 512) : proc (p), sampleRate (rate), blockSize (block)
     {
@@ -99,7 +114,7 @@ public:
        #if ST_PROFILE
         profile::reset();
        #endif
-        const double all0 = cputime::process(), window0 = cputime::thread(), audio0 = audio.used.load(), t0 = now();
+        const double all0 = cputime::process(), window0 = cputime::thread(), audio0 = audio.used.load(), work0 = cputime::instructions(), t0 = now();
         const int frames0 = window != nullptr ? window->frames : 0;
         pumpMessages (measureSeconds);
         const double seconds = now() - t0;
@@ -107,12 +122,14 @@ public:
         r.all = 100.0 * (cputime::process() - all0) / seconds;
         r.window = 100.0 * (cputime::thread() - window0) / seconds;
         r.audio = 100.0 * (audio.used.load() - audio0) / seconds;
+        r.instructions = (cputime::instructions() - work0) / seconds;
         r.framesPerSecond = window != nullptr ? (window->frames - frames0) / seconds : 0.0;
         audio.stopThread (2000);
 
         std::cout << "  " << name.paddedRight (' ', 44) << " all " << juce::String (r.all, 1).paddedLeft (' ', 6) << " %   window "
                   << juce::String (r.window, 1).paddedLeft (' ', 6) << " %   audio " << juce::String (r.audio, 2).paddedLeft (' ', 5) << " %";
         if (windowOpen) std::cout << "   " << juce::String (r.framesPerSecond, 1) << " frames/s, " << juce::String (r.framesPerSecond > 0.5 ? r.window * 10.0 / r.framesPerSecond : 0.0, 2) << " ms each";
+        if (r.instructions > 0.0) std::cout << "   " << juce::String (juce::roundToInt (r.instructions * 1.0e-6)) << " M instructions/s";
         std::cout << std::endl;
        #if ST_PROFILE
         for (auto* e : profile::entries())

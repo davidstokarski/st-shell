@@ -121,9 +121,14 @@ public:
     /** Builds a smooth path. x maps log(freq) in [minHz,maxHz] -> bounds.x..right, y maps dB [minDb,maxDb] -> bottom..top. */
     juce::Path createPath (juce::Rectangle<float> bounds, float minDb, float maxDb, float minHz, float maxHz, bool closed) const;
 
-    /** The line createPath() draws, as points so close together that straight pieces between them look the same. For
-        spectra that are drawn several times per frame (body, line, threads): a fraction of the work. `out` is reused. */
-    void createOutline (juce::Rectangle<float> bounds, float minDb, float maxDb, float minHz, float maxHz, std::vector<juce::Point<float>>& out) const;
+    /** The line createPath() draws, as points: many where it bends, few where it is nearly straight, so that straight pieces
+        between them stay within about `tolerance` pixels of it. For spectra that are drawn several times per frame (body,
+        line, threads): what such a drawing costs is mostly the number of its points. `out` is reused. */
+    void createOutline (juce::Rectangle<float> bounds, float minDb, float maxDb, float minHz, float maxHz, std::vector<juce::Point<float>>& out,
+                        float tolerance = 0.25f) const;
+    /** Leaves out the points of a line running from left to right that lie within `tolerance` (up or down) of the straight
+        pieces between those that stay. */
+    static void thinOut (std::vector<juce::Point<float>>& line, float tolerance);
 
     void clear();
 

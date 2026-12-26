@@ -1780,7 +1780,8 @@ static void testSpectrumAnalyzer()
         frame (i % 7 == 0 ? 1.0e-4f : 0.5f);
         analyzer.createOutline (area, -90.0f, 0.0f, 10.0f, 30000.0f, outline);
         path.clear();
-        for (juce::PathFlatteningIterator it (analyzer.createPath (area, -90.0f, 0.0f, 10.0f, 30000.0f, false), {}, 0.02f); it.next();)
+        const auto drawnPath = analyzer.createPath (area, -90.0f, 0.0f, 10.0f, 30000.0f, false);   // (the iterator only refers to it)
+        for (juce::PathFlatteningIterator it (drawnPath, {}, 0.02f); it.next();)
         {
             if (path.empty()) path.push_back ({ it.x1, it.y1 });
             path.push_back ({ it.x2, it.y2 });
@@ -1796,6 +1797,13 @@ static void testSpectrumAnalyzer()
         for (float x = area.getX() + 1.0f; x < area.getRight() - 1.0f; x += 0.1f) apart = std::max (apart, (double) std::abs (heightAt (outline, x) - heightAt (path, x)));
     }
     check (apart < 0.3, fmt ("the outline lies on the path (at most %.3f pixels apart, %d points)", apart, (int) most));
+
+    std::vector<juce::Point<float>> line { { 0.0f, 5.0f }, { 1.0f, 5.05f }, { 2.0f, 4.95f }, { 3.0f, 9.0f }, { 4.0f, 13.0f }, { 5.0f, 17.1f } };
+    st::SpectrumAnalyzer::thinOut (line, 0.2f);
+    std::vector<juce::Point<float>> steep { { 0.0f, 0.0f }, { 0.0f, 900.0f }, { 0.0f, 0.0f }, { 0.0f, 900.0f } };
+    st::SpectrumAnalyzer::thinOut (steep, 0.2f);
+    check (steep.size() <= 4 && steep.back().y == 900.0f, "points right above each other are no problem");
+    check (line.size() == 3 && line[0].x == 0.0f && line[1].x == 2.0f && line[2].x == 5.0f, fmt ("a line keeps its ends and corners (%d points)", (int) line.size()));
 }
 
 /** Without arguments all of it; with names (see below) only those parts, so that several runs can share the work. */

@@ -44,6 +44,8 @@
   thread and the audio thread (ST EQ: `StEqPluginTests --load`, parts with `--only open,selected`, `--playing` without the
   silent runs). About as many frames per second as the display has while playing, 1 or 2 with silence. More frames than the
   display has: something repaints from a timer of its own (see `FrameClock` in COMPONENTS.md).
+- Comparing two versions: run them in turns, and on a Mac go by the instructions per second it prints. The processor time of the
+  same program differs up to threefold with the clock and the kind of core the system picks.
 - Where the time goes: build with `-DST_PROFILE=1` and put `ST_PROFILE_SCOPE ("name")` into the functions in question;
   `LoadTest` prints them. Without the flag the scopes are gone.
 - What a frame costs on a Mac: a window that draws any line or shape in a frame costs a fixed amount (about 5 % of a core at

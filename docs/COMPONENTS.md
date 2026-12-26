@@ -48,7 +48,8 @@ based; a larger `hopSize` is the minimum new samples per FFT, for cheap compact 
 `update` returns true only if the picture has to be drawn again: repaint on that and nothing else, then silence costs
 nothing. Tell it the bottom of the display (`lowestShownDb` / `setLowestShownDb`), so what moves below it doesn't count.
 Where a spectrum is drawn several times per frame (body, line, threads, a blurred copy), take `createOutline` once and
-build the paths from its points instead of calling `createPath` for each.
+build the paths from its points instead of calling `createPath` for each. Its `tolerance` (and `thinOut`) leaves out points that
+don't show: a blurred or faint copy needs far fewer.
 `LevelHistory` (`core/LevelHistory.h`): lock-free level / gain-change history for scrolling dynamics displays (one
 frame every ~4 ms: in / out / detector peaks and the signed gain change, negative = reduction, positive = upward),
 written by the audio thread, read without consuming by any number of views. `ui/LevelHistoryView.h`: `HistoryReader`
