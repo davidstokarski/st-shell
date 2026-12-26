@@ -60,7 +60,13 @@ for p in $PLUGINS; do
     done
 done
 cp "$ROOT/resources/windows/Install.cmd" "$STAGE/"
-"$ROOT/scripts/add-licenses.sh" "$STAGE" "The ST plug-ins" $(printf "https://github.com/$OWNER/%s " $PLUGINS)
+SOURCES=()   # of released builds: the source of exactly that version
+for p in $PLUGINS; do
+    link="https://github.com/$OWNER/$p"
+    if [[ $RELEASED -eq 1 ]]; then link="$link/tree/$(gh release view -R "$OWNER/$p" --json tagName --jq .tagName)"; fi
+    SOURCES+=("$link")
+done
+"$ROOT/scripts/add-licenses.sh" "$STAGE" "The ST plug-ins" "${SOURCES[@]}"
 cat "$TMP"/*.missing 2>/dev/null || true
 
 (cd "$ROOT/dist" && rm -f ST-Plugins-Windows.zip && ditto -c -k --norsrc --noextattr --noqtn --keepParent "$NAME" ST-Plugins-Windows.zip)
