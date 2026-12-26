@@ -24,13 +24,27 @@ namespace st
 namespace cputime
 {
    #if JUCE_WINDOWS
-    inline double seconds (const FILETIME& a, const FILETIME& b)
+    // Windows' own times for threads grow in steps of about 16 ms, too coarse for work done once per frame: count cycles.
+    inline double cyclesPerSecond()
     {
-        auto one = [] (const FILETIME& f) { return 1.0e-7 * (double) (((juce::uint64) f.dwHighDateTime << 32) | f.dwLowDateTime); };
-        return one (a) + one (b);
+        static const double rate = []
+        {
+            double best = 0.0;
+            for (int i = 0; i < 8; ++i)     // (a pause of this thread makes one round slower, never faster)
+            {
+                ULONG64 c0 = 0, c1 = 0;
+                const double t0 = juce::Time::getMillisecondCounterHiRes();
+                QueryThreadCycleTime (GetCurrentThread(), &c0);
+                while (juce::Time::getMillisecondCounterHiRes() - t0 < 10.0) {}
+                QueryThreadCycleTime (GetCurrentThread(), &c1);
+                best = juce::jmax (best, 1000.0 * (double) (c1 - c0) / (juce::Time::getMillisecondCounterHiRes() - t0));
+            }
+            return best;
+        }();
+        return rate;
     }
-    inline double thread()  { FILETIME c, e, k, u; return GetThreadTimes (GetCurrentThread(), &c, &e, &k, &u) ? seconds (k, u) : 0.0; }
-    inline double process() { FILETIME c, e, k, u; return GetProcessTimes (GetCurrentProcess(), &c, &e, &k, &u) ? seconds (k, u) : 0.0; }
+    inline double thread()  { ULONG64 c = 0; return QueryThreadCycleTime (GetCurrentThread(), &c) ? (double) c / cyclesPerSecond() : 0.0; }
+    inline double process() { ULONG64 c = 0; return QueryProcessCycleTime (GetCurrentProcess(), &c) ? (double) c / cyclesPerSecond() : 0.0; }
    #else
     inline double clock (clockid_t id) { timespec t {}; clock_gettime (id, &t); return (double) t.tv_sec + 1.0e-9 * (double) t.tv_nsec; }
     inline double thread()  { return clock (CLOCK_THREAD_CPUTIME_ID); }
