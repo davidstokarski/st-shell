@@ -240,6 +240,8 @@ private:
 /** The usual measurement as a mode of a plug-in's test program (`--load`): the window closed and open, playing and silent, then
     each of `states` (a name, and what sets the plug-in up for it) playing.
       --only closed,open,<state>   some of them          --playing          without the silent run
+      --wake                       silent and then playing again in the same window, each state too: 1 as the result if one of
+                                   them stands still then (what rests in silence has to move with the first sound)
       --preset <number>            with that preset      --seconds, --scale how long, and how large the window is */
 inline int runLoadTool (ProcessorBase& p, const juce::StringArray& args, const std::vector<std::pair<juce::String, std::function<void()>>>& states = {})
 {
@@ -256,11 +258,25 @@ inline int runLoadTool (ProcessorBase& p, const juce::StringArray& args, const s
     const auto only = juce::StringArray::fromTokens (value ("--only"), ",", "");
     auto part = [&only] (const juce::String& name) { return only.isEmpty() || only.contains (name); };
 
+    const bool wake = args.contains ("--wake");
+    int asleep = 0;
+    auto again = [&] (const juce::String& name)
+    {
+        load.run (name + ", silent", true, false);
+        const double settle = std::exchange (load.settleSeconds, 0.3);
+        const auto after = load.run (name + ", playing again", true, true);
+        load.settleSeconds = settle;
+        if (after.framesPerSecond >= 10.0) return;
+        ++asleep;
+        std::cout << "  " << name << ": DOES NOT WAKE UP" << std::endl;
+    };
+
     if (part ("closed")) load.run ("window closed, playing", false, true);
     if (part ("open"))
     {
         load.run ("window open, playing", true, true);
-        if (! args.contains ("--playing")) load.run ("window open, silent", true, false);
+        if (wake) again ("window open");
+        else if (! args.contains ("--playing")) load.run ("window open, silent", true, false);
         load.close();
     }
     for (auto& [name, setUp] : states)
@@ -268,8 +284,9 @@ inline int runLoadTool (ProcessorBase& p, const juce::StringArray& args, const s
         if (setUp) setUp();                 // (always: a later one may build on it)
         if (! part (name)) continue;
         load.run (name + ", playing", true, true);
+        if (wake) again (name);
         load.close();
     }
-    return 0;
+    return asleep > 0 ? 1 : 0;
 }
 } // namespace st

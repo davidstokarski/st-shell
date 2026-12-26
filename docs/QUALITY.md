@@ -43,7 +43,8 @@
   tools only; `st::runLoadTool (processor, args)` is a ready-made `--load` mode for a test program) opens the real editor in a real window, plays, and prints the processor time of the whole program, the message
   thread and the audio thread (ST EQ: `StEqPluginTests --load`, parts with `--only open,selected`, `--playing` without the
   silent runs). About as many frames per second as the display has while playing, 1 or 2 with silence. More frames than the
-  display has: something repaints from a timer of its own (see `FrameClock` in COMPONENTS.md).
+  display has: something repaints from a timer of its own (see `FrameClock` in COMPONENTS.md). `--wake` plays again after the
+  silence, in the same window: what came to rest has to move with the first sound.
 - Comparing two versions: run them in turns, and on a Mac go by the instructions per second it prints. The processor time of the
   same program differs up to threefold with the clock and the kind of core the system picks.
 - Where the time goes: build with `-DST_PROFILE=1` and put `ST_PROFILE_SCOPE ("name")` into the functions in question;
