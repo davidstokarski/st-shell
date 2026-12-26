@@ -171,6 +171,26 @@ else {
     (Get-Content (Join-Path $licenses "PACKAGE.txt") -Raw).Replace("@PRODUCT@", "$product $version").Replace("@SOURCE@", $source) +
         (Get-Content (Join-Path $shell "LICENSE") -Raw) | Set-Content (Join-Path $stage "LICENSE.txt") -NoNewline
     Copy-Item (Join-Path $licenses "THIRD-PARTY-LICENSES.txt") $stage
+
+    # ---- Install.cmd, on GitHub's machines only (it writes to the system's VST3 folder). It has to put the whole bundle
+    # there even if somebody had copied just the file from inside it, which has the same name.
+    if ($env:GITHUB_ACTIONS) {
+        $installed = Join-Path $env:CommonProgramFiles "VST3\$product.vst3"
+        New-Item -ItemType Directory -Force (Split-Path $installed) | Out-Null
+        if (Test-Path $installed) { Remove-Item $installed -Recurse -Force }
+        Copy-Item $dll $installed
+        foreach ($over in "a lone file", "an older version") {
+            cmd /c "`"$(Join-Path $stage 'Install.cmd')`" < nul" | Write-Host
+            $files = @($vst3, $installed) | ForEach-Object {
+                $top = $_
+                (Get-ChildItem $top -Recurse -File -ErrorAction SilentlyContinue |
+                    ForEach-Object { "$($_.FullName.Substring($top.Length)) $((Get-FileHash $_.FullName).Hash)" } | Sort-Object) -join "`n"
+            }
+            Note ($files[0] -ne "" -and $files[0] -eq $files[1]) "Install.cmd installs the whole bundle over $over"
+        }
+        Remove-Item $installed -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
     Compress-Archive $stage (Join-Path $dist "$slug-$version-Windows.zip") -Force
     Remove-Item $stage -Recurse -Force
     Get-ChildItem $dist -Filter *.zip | Format-Table Name, Length

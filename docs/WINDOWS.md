@@ -15,6 +15,7 @@ repo (the branch with the same name as the plug-in's, else `main`). It builds wi
 | `StVst3HostTests` ([tests/Vst3HostTests.cpp](../tests/Vst3HostTests.cpp)) | the real `.vst3` in a host: rates, block sizes, state, the editor in a real window, the shared registry |
 | pluginval, strictness 8 | VST3 conformance |
 | the standalone program starts | missing files or DLLs |
+| `Install.cmd`, over a lone copied file and over an older version | an installation that isn't complete |
 | `dumpbin /dependents` | no Visual C++ runtime to install |
 
 Each run has two downloads: `windows-vst3` (the zip for users) and `test-results` (logs and pictures: **look at them**
@@ -52,6 +53,11 @@ What to look at, since the automatic checks can't judge it:
 4. Two different ST plug-ins on different tracks: open the multiview, both should be there.
 5. Save the project, close the DAW, open it: same settings. Save a user preset and show it in Explorer.
 6. ST Split: scan, add a VST3 to each band, open its window, save and reopen. ST Sample: drop samples on pads.
+
+**"VST3 scanning unavailable" in ST Split** (0.3.3 and older say no more than that): `ST Split Scanner.exe` isn't where the
+plug-in looks for it, `ST Split.vst3\Contents\Helpers`. Ask whether `C:\Program Files\Common Files\VST3\ST Split.vst3` is a
+folder. If it is a file, only the plug-in's binary was copied (it has the folder's name); every other ST plug-in works like
+that, ST Split can't scan. If it is a folder without the scanner in it, antivirus software removed it.
 
 ## Platform differences in the code
 
