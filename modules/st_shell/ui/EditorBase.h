@@ -121,6 +121,9 @@ protected:
     virtual void layout (juce::Rectangle<int> body) = 0;
     /** Override to customise the backdrop. Default: ST gradient + grain. */
     virtual void paintBackground (juce::Graphics&, juce::Rectangle<int> area);
+    /** What a plug-in adds to the default backdrop (a strip behind the header, for example). It becomes part of the stored
+        picture, so it is drawn once and not in every frame: prefer this to overriding paintBackground(). */
+    virtual void paintBackdropDetail (juce::Graphics&, juce::Rectangle<int> /*area*/) {}
     /** Paint over children (e.g. overlays). */
     virtual void paintOverlay (juce::Graphics&, juce::Rectangle<int>) {}
 

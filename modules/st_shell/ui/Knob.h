@@ -92,7 +92,7 @@ private:
     value, right-click menu, modulation drop and depth) acts on the part under the pointer, and so do the two
     halves of the caption "Middle / Ring".
 */
-class Knob : public ParameterControl, public juce::DragAndDropTarget, public ModulationZones, private juce::Timer
+class Knob : public ParameterControl, public juce::DragAndDropTarget, public ModulationZones
 {
 public:
     enum class Size { large, medium, small, mini };
@@ -251,14 +251,15 @@ private:
     void setRimAsGesture (float normalised);
     void resetRim();
     bool isRimZone (Zone z) const noexcept { return isDial() && hasRimControl() && (z == Zone::rim || z == Zone::rimModDepth); }
-    void updateTimer();
+    void updateLiveClock();
     void openTextEntry (bool forRim);
     void paintDial (juce::Graphics&, const Geometry&, float valueAngle);
     void paintDialCaption (juce::Graphics&);
     /** Writes a value where the caption is, clear of the modulation dots at its end. */
     void drawCaptionValue (juce::Graphics&, const juce::String&, juce::Colour);
 
-    void timerCallback() override;
+    void updateLive();                         // modulation and activity, about 30 times a second
+    std::unique_ptr<FrameClock> liveClock;
     juce::String getValueText() const;
     void paintGlass (juce::Graphics&, const Geometry&, float valueAngle, bool rimActive);
     void paintFlat (juce::Graphics&, const Geometry&, float valueAngle, bool rimActive);

@@ -1182,6 +1182,61 @@ void testMultiView()
 }
 } // namespace
 
+/** The blur against the plain sum, pixel by pixel. */
+void testBlur()
+{
+    std::cout << "Blur" << std::endl;
+    juce::Random random (5);
+    for (auto [w, h, r, passes] : { std::array<int, 4> { 40, 23, 1, 2 }, { 7, 5, 4, 3 }, { 64, 3, 4, 1 }, { 1, 9, 2, 2 }, { 33, 30, 60, 1 } })
+    {
+        juce::Image image (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
+        std::vector<int> plain ((size_t) (w * h * 4));
+        {
+            juce::Image::BitmapData d (image, juce::Image::BitmapData::writeOnly);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w * 4; ++x) d.getLinePointer (y)[x] = (juce::uint8) (plain[(size_t) (y * w * 4 + x)] = random.nextInt (256));
+        }
+        for (int pass = 0; pass < passes; ++pass)
+            for (bool across : { true, false })
+            {
+                const auto from = plain;
+                for (int y = 0; y < h; ++y)
+                    for (int x = 0; x < w; ++x)
+                        for (int c = 0; c < 4; ++c)
+                        {
+                            int sum = 0;
+                            for (int k = -r; k <= r; ++k)
+                            {
+                                const int xx = across ? x + k : x, yy = across ? y : y + k;
+                                if (xx >= 0 && xx < w && yy >= 0 && yy < h) sum += from[(size_t) ((yy * w + xx) * 4 + c)];
+                            }
+                            plain[(size_t) ((y * w + x) * 4 + c)] = sum / (2 * r + 1);
+                        }
+            }
+        st::trails_detail::boxBlur (image, r, passes);
+        const juce::Image::BitmapData d (image, juce::Image::BitmapData::readOnly);
+        int wrong = 0;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w * 4; ++x) wrong += d.getLinePointer (y)[x] != plain[(size_t) (y * w * 4 + x)] ? 1 : 0;
+        check (wrong == 0, "blur of " + juce::String (w) + " x " + juce::String (h) + ", radius " + juce::String (r) + " (" + juce::String (wrong) + " wrong)");
+    }
+}
+
+/** A clock slower than the display fires as often as asked, with the whole time between two calls. */
+void testClock()
+{
+    std::cout << "Frame clock" << std::endl;
+    juce::Component c;
+    int slow = 0, full = 0;
+    double slowTime = 0.0, fullTime = 0.0;
+    st::FrameClock a (c, [&] (double dt) { ++slow; slowTime += dt; }, 20.0);
+    st::FrameClock b (c, [&] (double dt) { ++full; fullTime += dt; });
+    st::pumpMessages (1.0);
+    check (slow >= 12 && slow <= 21, "20 times a second: " + juce::String (slow));
+    check (full > slow, "the clock without a rate is faster: " + juce::String (full));
+    check (std::abs (slowTime - fullTime) < 0.15, "both saw the same time go by: " + juce::String (slowTime, 3) + " / " + juce::String (fullTime, 3));
+}
+
 int main (int argc, char** argv)
 {
     std::setvbuf (stdout, nullptr, _IONBF, 0);     // a crash still shows how far it got
@@ -1195,7 +1250,7 @@ int main (int argc, char** argv)
     {
         juce::ScopedJuceInitialiser_GUI juceInit;
         const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "arrival", testArrival }, { "restore", testRestoring }, { "undo", testUndo }, { "prompt", testPrompt },
-                                                            { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased }, { "multiview", testMultiView } };
+                                                            { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased }, { "multiview", testMultiView }, { "blur", testBlur }, { "clock", testClock } };
         for (const auto& [name, test] : parts)
             if (only.isEmpty() || only.contains (name)) test();
     }

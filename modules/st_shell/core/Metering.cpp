@@ -517,4 +517,44 @@ juce::Path SpectrumAnalyzer::createPath (juce::Rectangle<float> b, float minDb, 
     return p;
 }
 
+void SpectrumAnalyzer::createOutline (juce::Rectangle<float> b, float minDb, float maxDb, float minHz, float maxHz, std::vector<juce::Point<float>>& out) const
+{
+    out.clear();
+    // the points are evenly spaced in log (frequency), so in x as well
+    const int n = (int) levels.size();
+    if (n < 2) return;
+    const float logMin = std::log (minHz), perLog = b.getWidth() / (std::log (maxHz) - logMin);
+    const float stepLog = std::log (opts.maxHz / opts.minHz) / (float) (n - 1), logFirst = std::log (opts.minHz);
+    const int first = juce::jlimit (0, n - 1, (int) std::ceil ((std::log (minHz * 0.9f) - logFirst) / stepLog - 1.0e-3f));
+    const int last = juce::jlimit (0, n - 1, (int) std::floor ((std::log (maxHz * 1.1f) - logFirst) / stepLog + 1.0e-3f));
+    if (last <= first) return;
+
+    const float dx = stepLog * perLog, x0 = b.getX() + (logFirst + stepLog * (float) first - logMin) * perLog;
+    const float perDb = -b.getHeight() / (maxDb - minDb), top = b.getY();
+    auto yAt = [&] (int i) { return top + (juce::jlimit (minDb - 6.0f, maxDb, levels[(size_t) i]) - maxDb) * perDb; };
+
+    // Quadratic pieces from middle to middle of neighbouring points, bent towards the point between: split until a piece
+    // is flat to a fifth of a pixel.
+    out.reserve ((size_t) (last - first) * 2 + 4);
+    float before = yAt (first), here = yAt (first + 1), x = x0 + dx;
+    out.push_back ({ x0, before });
+    out.push_back ({ x0 + 0.5f * dx, 0.5f * (before + here) });
+    for (int i = first + 1; i < last; ++i, x += dx)
+    {
+        const float next = yAt (i + 1);
+        const float startY = 0.5f * (before + here), endY = 0.5f * (here + next);
+        const float bend = std::abs (before - 2.0f * here + next) * 0.125f;   // from the straight line, in pixels
+        const int pieces = bend < 0.2f ? 1 : (bend < 0.8f ? 2 : (bend < 3.2f ? 4 : 8));
+        for (int k = 1; k < pieces; ++k)
+        {
+            const float t = (float) k / (float) pieces, u = 1.0f - t;
+            out.push_back ({ x + (t - 0.5f) * dx, u * u * startY + 2.0f * u * t * here + t * t * endY });
+        }
+        out.push_back ({ x + 0.5f * dx, endY });
+        before = here;
+        here = next;
+    }
+    out.push_back ({ x, here });
+}
+
 } // namespace st

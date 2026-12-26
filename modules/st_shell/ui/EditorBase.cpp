@@ -545,6 +545,8 @@ void EditorBase::paintBackground (juce::Graphics& g, juce::Rectangle<int> area)
 
         bg.setTiledImageFill (grain, 0, 0, 1.0f);
         bg.fillRect (r);
+        bg.setOpacity (1.0f);
+        paintBackdropDetail (bg, full);
     }
 
     g.drawImage (backdrop, area.toFloat(), juce::RectanglePlacement::stretchToFit);

@@ -2,7 +2,7 @@ namespace st
 {
 
 //==============================================================================
-class ToneCurve::Handle : public ParameterControl, public juce::DragAndDropTarget, private juce::Timer
+class ToneCurve::Handle : public ParameterControl, public juce::DragAndDropTarget
 {
 public:
     Handle (ToneCurve& o, const Point& p, juce::UndoManager* um, int i)
@@ -12,7 +12,7 @@ public:
         setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
     }
 
-    ~Handle() override { stopTimer(); endEdit(); }
+    ~Handle() override { liveClock.reset(); endEdit(); }
 
     ToneCurve& owner;
     const int index;
@@ -29,8 +29,8 @@ public:
     void setBinding (Binding b)
     {
         binding = std::move (b);
-        if (binding.display) startTimerHz (30);
-        else { stopTimer(); mod = {}; owner.repaint(); }
+        if (! binding.display) { liveClock.reset(); mod = {}; owner.repaint(); }
+        else if (liveClock == nullptr) liveClock = std::make_unique<FrameClock> (owner, [this] (double) { updateLive(); }, 30.0);
     }
 
     /** The modulation range beside the ring (owner coordinates). */
@@ -97,7 +97,7 @@ public:
         if (depthDragging)
         {
             if (binding.depthDrag) binding.depthDrag (d);
-            timerCallback();
+            updateLive();
             return;
         }
         normValue = juce::jlimit (0.0f, 1.0f, normValue + d);
@@ -163,7 +163,8 @@ private:
         return p.x > l.getStartX() - 3.5f && p.y > juce::jmin (l.getStartY(), l.getEndY()) - 5.0f && p.y < juce::jmax (l.getStartY(), l.getEndY()) + 5.0f;
     }
 
-    void timerCallback() override
+    std::unique_ptr<FrameClock> liveClock;
+    void updateLive()
     {
         if (! binding.display) return;
         const auto m = binding.display (normValue);

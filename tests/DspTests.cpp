@@ -1769,6 +1769,33 @@ static void testSpectrumAnalyzer()
     drawn = 0;
     for (int i = 0; i < 60; ++i) drawn += frame (0.5f) ? 1 : 0;   // (the window lets the first few frames in slowly)
     check (drawn > 50, fmt ("sound above the bottom of the display is (%d of 60)", drawn));
+
+    // createOutline() runs along the line createPath() draws (heights between the two, every tenth of a pixel).
+    const juce::Rectangle<float> area (10.0f, 20.0f, 1100.0f, 420.0f);
+    std::vector<juce::Point<float>> outline, path;
+    double apart = 0.0;
+    size_t most = 0;
+    for (int i = 0; i < 40; ++i)
+    {
+        frame (i % 7 == 0 ? 1.0e-4f : 0.5f);
+        analyzer.createOutline (area, -90.0f, 0.0f, 10.0f, 30000.0f, outline);
+        path.clear();
+        for (juce::PathFlatteningIterator it (analyzer.createPath (area, -90.0f, 0.0f, 10.0f, 30000.0f, false), {}, 0.02f); it.next();)
+        {
+            if (path.empty()) path.push_back ({ it.x1, it.y1 });
+            path.push_back ({ it.x2, it.y2 });
+        }
+        most = std::max (most, outline.size());
+        auto heightAt = [] (const std::vector<juce::Point<float>>& line, float x)
+        {
+            const auto next = std::upper_bound (line.begin(), line.end(), x, [] (float v, juce::Point<float> p) { return v < p.x; });
+            if (next == line.begin() || next == line.end()) return next == line.begin() ? line.front().y : line.back().y;
+            const auto a = *(next - 1), b = *next;
+            return a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x);
+        };
+        for (float x = area.getX() + 1.0f; x < area.getRight() - 1.0f; x += 0.1f) apart = std::max (apart, (double) std::abs (heightAt (outline, x) - heightAt (path, x)));
+    }
+    check (apart < 0.3, fmt ("the outline lies on the path (at most %.3f pixels apart, %d points)", apart, (int) most));
 }
 
 /** Without arguments all of it; with names (see below) only those parts, so that several runs can share the work. */

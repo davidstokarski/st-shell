@@ -245,7 +245,7 @@ Knob::Knob (juce::RangedAudioParameter& p, juce::UndoManager* um, const juce::St
 
 Knob::~Knob()
 {
-    stopTimer();
+    liveClock.reset();
     endEdit();
 }
 
@@ -253,20 +253,20 @@ void Knob::setModulationSource (std::function<ModulationDisplay()> fn)
 {
     modSource = std::move (fn);
     if (! modSource) { modState = {}; repaint(); }
-    updateTimer();
+    updateLiveClock();
 }
 
-void Knob::updateTimer()
+void Knob::updateLiveClock()
 {
-    if (modSource || rimActivity || rimBinding.display) startTimerHz (30);
-    else stopTimer();
+    if (! (modSource || rimActivity || rimBinding.display)) liveClock.reset();
+    else if (liveClock == nullptr) liveClock = std::make_unique<FrameClock> (*this, [this] (double) { updateLive(); }, 30.0);
 }
 
 void Knob::setRimActivitySource (std::function<float()> fn)
 {
     rimActivity = std::move (fn);
     if (! rimActivity) { rimActivityValue = 0.0f; repaint(); }
-    updateTimer();
+    updateLiveClock();
 }
 
 void Knob::setModulationDropHint (bool show, juce::Colour c)
@@ -347,7 +347,7 @@ void Knob::setModulationZoneBinding (int, Binding b)
 {
     rimBinding = std::move (b);
     if (! rimBinding.display) { rimModState = {}; repaint(); }
-    updateTimer();
+    updateLiveClock();
 }
 
 void Knob::setModulationZoneHint (int, bool show, juce::Colour c)
@@ -363,7 +363,7 @@ juce::Point<float> Knob::getModulationZoneAnchor (int) const
     return getModulationAnchor().translated (modState.active ? 9.0f : 0.0f, 0.0f);   // next to the middle's dot
 }
 
-void Knob::timerCallback()
+void Knob::updateLive()
 {
     if (rimActivity)
     {
