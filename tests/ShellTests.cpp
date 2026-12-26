@@ -1379,14 +1379,17 @@ void testStillPicture()
                 tile.keep = true;
                 tile.painted = 0;
                 std::array<int, 4> apart {};
-                for (auto& a : apart) a = mostApart (plain, shown (window, scale), plain.getBounds());
+                std::array<juce::Image, 4> seen;
+                for (size_t i = 0; i < seen.size(); ++i) { seen[i] = shown (window, scale); apart[i] = mostApart (plain, seen[i], plain.getBounds()); }
                 check (tile.painted == 2, "painted directly, then for the picture, then no more: " + juce::String (tile.painted) + what);
+                const auto numbers = juce::String (apart[0]) + ", " + juce::String (apart[1]) + ", " + juce::String (apart[3]) + " apart" + what;
                #if JUCE_MAC
-                constexpr int aside = 0;
+                check (apart[0] == 0 && apart[1] <= 6 && apart[1] == apart[3], "looks the same: " + numbers);
                #else
-                constexpr int aside = 4;             // (painted 1.5/256 of a pixel aside, so that the picture is the same)
+                // painted 1.5/256 of a pixel aside, so that the picture is the same: a letter may fall to the next step, a fraction of a pixel on
+                check (st::testing::apartByAFraction (seen[0], plain) && st::testing::apartByAFraction (seen[3], plain), "looks the same but for a fraction of a pixel: " + numbers);
+                check (mostApart (seen[0], seen[3], plain.getBounds()) <= 6 && mostApart (seen[1], seen[3], plain.getBounds()) == 0, "the picture is what was painted directly: " + numbers);
                #endif
-                check (apart[0] <= aside && apart[1] <= 6 && apart[1] == apart[3], "looks the same: " + juce::String (apart[0]) + ", " + juce::String (apart[1]) + ", " + juce::String (apart[3]) + " apart" + what);
                 ++tile.value;
                 tile.painted = 0;
                 shown (window, scale);
@@ -1394,8 +1397,14 @@ void testStillPicture()
                 tile.keep = false;
                 const auto changed = shown (window, scale);
                 tile.keep = true;
-                const int after = mostApart (changed, shown (window, scale), changed.getBounds());
-                check (after <= 6, "the new picture is the new state: " + juce::String (after) + " apart" + what);
+                const auto kept = shown (window, scale);
+                const int after = mostApart (changed, kept, changed.getBounds());
+               #if JUCE_MAC
+                const bool right = after <= 6;
+               #else
+                const bool right = st::testing::apartByAFraction (kept, changed);
+               #endif
+                check (right, "the new picture is the new state: " + juce::String (after) + " apart" + what);
                 tile.still.clear();
             }
 }
