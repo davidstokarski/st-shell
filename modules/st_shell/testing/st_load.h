@@ -100,6 +100,7 @@ public:
     /** What the window is set to before it is measured (a view, a selection); called with the open editor. */
     std::function<void (juce::AudioProcessorEditor&)> prepareEditor;
     double settleSeconds = 1.0, measureSeconds = 3.0;
+    bool playNotes = false;     // for instruments: chords, two a second, instead of the music
     float windowScale = 1.0f;
 
     Result run (const juce::String& name, bool windowOpen, bool playing)
@@ -192,7 +193,18 @@ private:
             while (! threadShouldExit())
             {
                 io.clear();
-                if (playing)
+                if (playing && owner.playNotes)
+                {
+                    const auto every = (juce::int64) (owner.sampleRate * 0.5);
+                    const auto at = (done + every - 1) / every * every;      // the next beat, if it falls into this block
+                    if (at < done + owner.blockSize)
+                    {
+                        const int root = 48 + (int) ((at / every * 5) % 12), offset = (int) (at - done);
+                        for (int n : { 0, 4, 7 }) if (at > 0) midi.addEvent (juce::MidiMessage::noteOff (1, 48 + (int) ((at / every * 5 + 7) % 12) + n), offset);
+                        for (int n : { 0, 4, 7 }) midi.addEvent (juce::MidiMessage::noteOn (1, root + n, 0.8f), offset);
+                    }
+                }
+                else if (playing)
                     for (int c = 0; c < 2; ++c)
                         for (int i = 0; i < owner.blockSize; ++i)
                             io.setSample (c, i, owner.music.getSample (c, (int) ((done + i) % owner.music.getNumSamples())));
@@ -224,4 +236,40 @@ private:
     juce::AudioBuffer<float> music;
     std::unique_ptr<Window> window;
 };
+
+/** The usual measurement as a mode of a plug-in's test program (`--load`): the window closed and open, playing and silent, then
+    each of `states` (a name, and what sets the plug-in up for it) playing.
+      --only closed,open,<state>   some of them          --playing          without the silent run
+      --preset <number>            with that preset      --seconds, --scale how long, and how large the window is */
+inline int runLoadTool (ProcessorBase& p, const juce::StringArray& args, const std::vector<std::pair<juce::String, std::function<void()>>>& states = {})
+{
+    auto value = [&args] (const char* name) { return args.contains (name) ? args[args.indexOf (name) + 1] : juce::String(); };
+    const bool instrument = p.getTotalNumInputChannels() == 0;
+    p.setPlayConfigDetails (instrument ? 0 : 2, 2, 48000.0, 512);
+    p.prepareToPlay (48000.0, 512);
+    if (args.contains ("--preset")) p.presets.loadPreset (value ("--preset").getIntValue());
+
+    LoadTest load (p);
+    load.playNotes = instrument;
+    if (args.contains ("--seconds")) load.measureSeconds = value ("--seconds").getDoubleValue();
+    if (args.contains ("--scale")) load.windowScale = value ("--scale").getFloatValue();
+    const auto only = juce::StringArray::fromTokens (value ("--only"), ",", "");
+    auto part = [&only] (const juce::String& name) { return only.isEmpty() || only.contains (name); };
+
+    if (part ("closed")) load.run ("window closed, playing", false, true);
+    if (part ("open"))
+    {
+        load.run ("window open, playing", true, true);
+        if (! args.contains ("--playing")) load.run ("window open, silent", true, false);
+        load.close();
+    }
+    for (auto& [name, setUp] : states)
+    {
+        if (setUp) setUp();                 // (always: a later one may build on it)
+        if (! part (name)) continue;
+        load.run (name + ", playing", true, true);
+        load.close();
+    }
+    return 0;
+}
 } // namespace st
