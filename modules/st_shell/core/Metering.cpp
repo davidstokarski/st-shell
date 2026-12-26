@@ -257,6 +257,7 @@ void SpectrumAnalyzer::rebuildMapping (double sr) { lastSampleRate = sr; }
 
 bool SpectrumAnalyzer::update (double elapsedSeconds)
 {
+    ST_PROFILE_SCOPE ("SpectrumAnalyzer::update");
     const double sr = source.getSampleRate();
     if (std::abs (sr - lastSampleRate) > 0.5)
         rebuildMapping (sr);

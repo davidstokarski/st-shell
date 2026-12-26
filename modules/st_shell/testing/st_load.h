@@ -1,0 +1,196 @@
+#pragma once
+
+// What a plug-in costs the computer while it runs, as a DAW's performance meter or the task manager shows it: the real
+// editor in a real window, audio at the speed it would play, the processor time of the whole program and of the two
+// threads that matter. Test tools only, never in a plug-in build.
+//
+//   st::LoadTest load (processor);
+//   load.run ("window closed", false, false);     // name, window open, audio playing
+//   load.run ("playing", true, true);
+//
+// Numbers are percent of one core. "window" is the message thread (analysers, drawing), "audio" the audio thread,
+// "all" the whole program: the graphics library's own threads are in there too.
+#include <st_shell/st_shell.h>
+#include "st_test_app.h"
+
+#if JUCE_MAC || JUCE_LINUX
+ #include <ctime>
+ #include <sys/resource.h>
+#endif
+
+namespace st
+{
+/** Processor seconds used so far, by the calling thread or by the whole program. */
+namespace cputime
+{
+   #if JUCE_WINDOWS
+    inline double seconds (const FILETIME& a, const FILETIME& b)
+    {
+        auto one = [] (const FILETIME& f) { return 1.0e-7 * (double) (((juce::uint64) f.dwHighDateTime << 32) | f.dwLowDateTime); };
+        return one (a) + one (b);
+    }
+    inline double thread()  { FILETIME c, e, k, u; return GetThreadTimes (GetCurrentThread(), &c, &e, &k, &u) ? seconds (k, u) : 0.0; }
+    inline double process() { FILETIME c, e, k, u; return GetProcessTimes (GetCurrentProcess(), &c, &e, &k, &u) ? seconds (k, u) : 0.0; }
+   #else
+    inline double clock (clockid_t id) { timespec t {}; clock_gettime (id, &t); return (double) t.tv_sec + 1.0e-9 * (double) t.tv_nsec; }
+    inline double thread()  { return clock (CLOCK_THREAD_CPUTIME_ID); }
+    inline double process() { return clock (CLOCK_PROCESS_CPUTIME_ID); }
+   #endif
+}
+
+class LoadTest
+{
+public:
+    struct Result { double all = 0.0, window = 0.0, audio = 0.0, framesPerSecond = 0.0; };
+
+    explicit LoadTest (juce::AudioProcessor& p, double rate = 48000.0, int block = 512) : proc (p), sampleRate (rate), blockSize (block)
+    {
+        // some seconds of something like music, made beforehand: a beat, a bass line, chords and air
+        music.setSize (2, (int) sampleRate * 4);
+        juce::Random rng (11);
+        float low = 0.0f, mid = 0.0f;
+        for (int i = 0; i < music.getNumSamples(); ++i)
+        {
+            const double t = (double) i / sampleRate, beat = std::fmod (t, 0.5), off = std::fmod (t + 0.25, 0.5);
+            const float white = rng.nextFloat() * 2.0f - 1.0f;
+            low += 0.02f * (white - low);
+            mid += 0.25f * (white - mid);
+            const double kick = std::exp (-beat * 14.0) * std::sin (juce::MathConstants<double>::twoPi * (52.0 * beat + 9.0 * (1.0 - std::exp (-beat * 40.0))));
+            const double notes[] = { 55.0, 65.4, 49.0, 73.4 };
+            const double root = notes[(int) t % 4];
+            double tone = 0.18 * std::sin (juce::MathConstants<double>::twoPi * root * t);
+            for (double k : { 4.0, 5.0, 6.0, 8.0, 12.0 }) tone += 0.035 * std::sin (juce::MathConstants<double>::twoPi * root * k * t);
+            const float v = (float) (0.45 * kick + tone) + 0.35f * low + 0.05f * mid + 0.12f * (float) std::exp (-off * 60.0) * white;
+            music.setSample (0, i, 0.7f * v + 0.02f * mid);
+            music.setSample (1, i, 0.7f * v - 0.02f * mid);
+        }
+    }
+
+    ~LoadTest() { close(); }
+
+    /** What the window is set to before it is measured (a view, a selection); called with the open editor. */
+    std::function<void (juce::AudioProcessorEditor&)> prepareEditor;
+    double settleSeconds = 1.0, measureSeconds = 3.0;
+    float windowScale = 1.0f;
+
+    Result run (const juce::String& name, bool windowOpen, bool playing)
+    {
+        if (windowOpen) open(); else close();
+
+        Audio audio (*this, playing);
+        audio.startThread (juce::Thread::Priority::highest);
+        pumpMessages (settleSeconds);
+        if (windowOpen && ! playing) waitUntilStill();
+
+       #if ST_PROFILE
+        profile::reset();
+       #endif
+        const double all0 = cputime::process(), window0 = cputime::thread(), audio0 = audio.used.load(), t0 = now();
+        const int frames0 = window != nullptr ? window->frames : 0;
+        pumpMessages (measureSeconds);
+        const double seconds = now() - t0;
+        Result r;
+        r.all = 100.0 * (cputime::process() - all0) / seconds;
+        r.window = 100.0 * (cputime::thread() - window0) / seconds;
+        r.audio = 100.0 * (audio.used.load() - audio0) / seconds;
+        r.framesPerSecond = window != nullptr ? (window->frames - frames0) / seconds : 0.0;
+        audio.stopThread (2000);
+
+        std::cout << "  " << name.paddedRight (' ', 44) << " all " << juce::String (r.all, 1).paddedLeft (' ', 6) << " %   window "
+                  << juce::String (r.window, 1).paddedLeft (' ', 6) << " %   audio " << juce::String (r.audio, 2).paddedLeft (' ', 5) << " %";
+        if (windowOpen) std::cout << "   " << juce::String (r.framesPerSecond, 1) << " frames/s, " << juce::String (r.framesPerSecond > 0.5 ? r.window * 10.0 / r.framesPerSecond : 0.0, 2) << " ms each";
+        std::cout << std::endl;
+       #if ST_PROFILE
+        for (auto* e : profile::entries())
+            if (e->calls > 0) std::cout << "        " << juce::String (e->name).paddedRight (' ', 34) << juce::String (e->ms / e->calls, 3).paddedLeft (' ', 8) << " ms x "
+                                        << juce::String (e->calls / seconds, 0).paddedLeft (' ', 4) << "/s = " << juce::String (0.1 * e->ms / seconds, 2).paddedLeft (' ', 6) << " %" << std::endl;
+       #endif
+        return r;
+    }
+
+    void close() { window.reset(); }
+
+private:
+    /** Silent: until an analyser has fallen and nothing moves any more (or 6 s: then something does all the time). */
+    void waitUntilStill()
+    {
+        for (int i = 0, before = window->frames; i < 12; ++i, before = window->frames)
+        {
+            pumpMessages (0.5);
+            if (window->frames - before <= 3) return;
+        }
+    }
+
+    static double now() { return juce::Time::getMillisecondCounterHiRes() * 0.001; }
+
+    /** Holds the editor like a host's window does, and counts how often something in it is drawn. */
+    struct Window : juce::Component
+    {
+        Window (juce::AudioProcessorEditor* e, float scale) : editor (e)
+        {
+            setOpaque (true);
+            editor->setSize (juce::roundToInt ((float) editor->getWidth() * scale), juce::roundToInt ((float) editor->getHeight() * scale));
+            addAndMakeVisible (*editor);
+            setSize (editor->getWidth(), editor->getHeight());
+            addToDesktop (juce::ComponentPeer::windowHasTitleBar);
+            setTopLeftPosition (60, 60);
+            setVisible (true);
+            toFront (false);
+        }
+        ~Window() override
+        {
+            if (auto* owner = editor->getAudioProcessor()) owner->editorBeingDeleted (editor.get());
+            editor.reset();
+        }
+        void paint (juce::Graphics& g) override { g.fillAll (juce::Colours::black); }
+        void paintOverChildren (juce::Graphics&) override { ++frames; }
+        std::unique_ptr<juce::AudioProcessorEditor> editor;
+        int frames = 0;
+    };
+
+    /** The host's audio thread: a block each time one is due. */
+    struct Audio : juce::Thread
+    {
+        Audio (LoadTest& l, bool p) : juce::Thread ("host audio"), owner (l), playing (p) {}
+        void run() override
+        {
+            juce::AudioBuffer<float> io (juce::jmax (2, owner.proc.getTotalNumInputChannels(), owner.proc.getTotalNumOutputChannels()), owner.blockSize);
+            juce::MidiBuffer midi;
+            const double base = cputime::thread(), start = now();
+            juce::int64 done = 0;
+            while (! threadShouldExit())
+            {
+                io.clear();
+                if (playing)
+                    for (int c = 0; c < 2; ++c)
+                        for (int i = 0; i < owner.blockSize; ++i)
+                            io.setSample (c, i, owner.music.getSample (c, (int) ((done + i) % owner.music.getNumSamples())));
+                {
+                    const juce::ScopedLock lock (owner.proc.getCallbackLock());
+                    if (! owner.proc.isSuspended()) owner.proc.processBlock (io, midi);
+                }
+                midi.clear();
+                done += owner.blockSize;
+                used.store (cputime::thread() - base);
+                const double wait = start + (double) done / owner.sampleRate - now();
+                if (wait > 0.0) juce::Thread::sleep (juce::jmax (1, (int) (wait * 1000.0)));
+            }
+        }
+        LoadTest& owner;
+        const bool playing;
+        std::atomic<double> used { 0.0 };
+    };
+
+    void open()
+    {
+        if (window == nullptr) window = std::make_unique<Window> (proc.createEditorIfNeeded(), windowScale);
+        if (prepareEditor) prepareEditor (*window->editor);
+    }
+
+    juce::AudioProcessor& proc;
+    const double sampleRate;
+    const int blockSize;
+    juce::AudioBuffer<float> music;
+    std::unique_ptr<Window> window;
+};
+} // namespace st

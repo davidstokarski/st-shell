@@ -9,6 +9,7 @@
 #endif
 
 #include "Platform.h"
+#include "Profile.h"
 #include "Brand.h"
 #include "Params.h"
 #include "SessionListener.h"
