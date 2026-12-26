@@ -79,35 +79,51 @@ public:
     /** Both on any thread, as hosts do. apvts.state, uiState and the undo history belong to the message thread: away from it these
         two touch none of them. A session restored there gives the sound its values (and its modulation, see SessionListener) at
         once, for a host that renders right away, and waits for the message thread to put it into the trees. Until then it is what
-        gets saved. An override that needs something of uiState for the sound reads copyUiState(). */
+        gets saved. An override that needs something of uiState for the sound reads copyUiState(), or better: takeFromSession(). */
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
 
+    /** Where a state comes from that is about to be put in. */
+    enum class Origin { session, userPreset, factoryPreset };
+    /** Puts right what an older version of the plug-in has saved, before anything hears of it: the sound, the trees and a host that
+        saves at that moment all get it as it leaves here. `state` is what goes in (of a preset with the defaults for what it doesn't
+        say), `saved` what was read; of a session they are the same. Any thread: change nothing but `state`. */
+    virtual void prepareState (juce::ValueTree& state, const juce::ValueTree& saved, Origin) const { juce::ignoreUnused (state, saved); }
+    /** The same for the window's part of a session, which uiState is going to be. It isn't valid if the session has none: then what
+        the window shows stays as it is, unless there is something in it when it leaves here. */
+    virtual void prepareWindow (juce::ValueTree& window) const { juce::ignoreUnused (window); }
     /** Called on the message thread after state was restored from the host or a preset. (Once for several sessions in a row.) */
     virtual void stateRestored() {}
-    /** Called while a session is saved, on any thread: adds to `window`, a copy of uiState, what only the sound knows, such as a
-        noise profile it has learned. */
+    /** Called while a session is saved, on any thread: sets properties of `window`, a copy of uiState, to what only the sound knows,
+        such as a noise profile it has learned. (What the sound doesn't have yet from a session on its way stays as that one says.) */
     virtual void addToSession (juce::ValueTree& window) const { juce::ignoreUnused (window); }
+    /** The way back: gives the sound what a session says there. Any thread, before setStateInformation() returns; of several sessions
+        at once the one that stays is the last to be given. */
+    virtual void takeFromSession (const juce::ValueTree& window) { juce::ignoreUnused (window); }
 
-    /** Message thread: a session that waits goes into the trees now rather than in a moment. */
-    void takeSession();
+    /** Message thread: a session that waits goes into the trees now rather than in a moment. False: another change is going on, on
+        the host's thread or around this very call, and the session comes after that. */
+    bool takeSession();
     /** Message thread: apvts.copyState() and apvts.replaceState() for a state that may belong to one of these. A session that waits
-        comes first, and one that arrives meanwhile comes after it. */
+        comes first, and one that arrives meanwhile comes after it. The parameters in `keep` stay as they are. False: the state isn't
+        the one that is there now, for a session has come after it already, or it goes in only when another change is through (as a
+        session does: stateRestored() tells). */
     static juce::ValueTree copyStateOf (juce::AudioProcessorValueTreeState&);
-    static void replaceStateOf (juce::AudioProcessorValueTreeState&, const juce::ValueTree&);
+    static bool replaceStateOf (juce::AudioProcessorValueTreeState&, const juce::ValueTree&, const juce::StringArray& keep = {});
+    /** Message thread: sets properties of the state itself, such as the name it was saved under a moment after copyStateOf(). One
+        that still waits to be put in gets them, too, unless a session has come since getArrivals() was `arrived`. */
+    static void setPropertiesOf (juce::AudioProcessorValueTreeState&, const juce::NamedValueSet&, uint32_t arrived);
+    /** How many sessions have come so far. */
+    static uint32_t getArrivals (juce::AudioProcessorValueTreeState&);
 
     //==============================================================================
-    /** Undo, message thread. A value changed a moment ago may not have reached the state yet: it is written first, or undo
-        would take back the step before it. */
-    void undoLastStep()
-    {
-        takeSession();
-        apvts.copyState();
-        undoManager.undo();
-        // a value that went to 0..1 and back can differ in its last digit: written as a step of its own, it would end the redo list
-        apvts.copyState();
-        undoManager.undoCurrentTransactionOnly();
-    }
+    // Undo and redo, message thread. A session on its way goes in first, and ends the history.
+    /** A value changed a moment ago may not have reached the state yet: it is written first, or undo would take back the step
+        before it. */
+    void undoLastStep();
+    void redoLastStep() { jumpInHistory (1); }
+    /** Several steps, back (below 0) or forth. */
+    void jumpInHistory (int steps);
 
     /** Cross-instance identity (see InstanceRegistry): session number, host track name / colour. */
     int getInstanceNumber() const noexcept { return instanceNumber; }
@@ -143,19 +159,49 @@ protected:
     /** Call at the start of prepareToPlay to set up meters and analysers. */
     void prepareShell (double sampleRate);
 
+    /** A session waits that the trees don't have yet: a sound that needs more of them than the parameters gets that one's, and keeps
+        it. Any thread. */
+    bool isSessionWaiting() const;
+    /** The trees are being given a session of the host's right now: what a tree's listener hears is no edit of the user's. (A preset or
+        A/B that had to wait for its turn is one.) Message thread. */
+    bool isTakingSession() const;
+
 private:
+    class Turn;
+    struct Session;
+    static constexpr int mostInOneGo = 10;
+    int putIn();
+    void say (const juce::ValueTree& stateOnItsWay);
+    void inHistory (const std::function<void()>& step);
+    juce::ValueTree copySavedState() const;
     void giveToSound (const juce::ValueTree& state);
     void tellRestored();
-    juce::ValueTree latestState() const;
+    void keepCurrentValues (juce::ValueTree state) const;
+    juce::ValueTree copyLiveState();
+    std::unique_ptr<juce::XmlElement> stateOnItsWay() const;
 
     class SavedParts;
     std::unique_ptr<SavedParts> savedParts;      // (after the trees it listens to)
-    // Held while a session is given to the sound, put into the trees or saved, and while a preset or A/B replaces the state: whichever
-    // comes second finds the first one complete.
-    juce::CriticalSection sessionLock;
-    /** A session on its way from the host's thread into the trees; a part that isn't valid stays as it is in them. */
-    struct { juce::ValueTree state, window; } waiting;
-    std::atomic<bool> tellingRestored { false };
+
+    /** A session on its way from the host into the trees, or a preset that has to wait for its turn. */
+    struct Session
+    {
+        juce::ValueTree state, window;           // nobody changes these any more; one that isn't valid stays as it is
+        bool ownValues = true;                   // what it says counts; false: the parameters have it, and what the host changes from then on
+        bool given = false;                      // the sound has it
+        bool windowGiven = false;                // and what takeFromSession() is for
+        bool fromHost = false;                   // it restored this state: no edit of the user's
+    };
+    juce::CriticalSection sessionLock;           // for these; held for a moment only, never while anyone is called
+    std::shared_ptr<Session> waiting, taken;     // the last one that came, until the trees have it; the one they are being given right now
+    juce::ValueTree incoming;                    // what is saved while a preset, A/B or a step in the history goes in: a copy that nobody changes
+    mutable bool incomingSaved = false;          // and whether anyone has saved it
+    uint32_t arrivals = 0;                       // how many sessions have come
+    bool soundHasWindow = true;                  // and whether the sound has been given the last one's window part (see takeFromSession)
+
+    std::recursive_timed_mutex turn;             // for changing the state as a whole (see Turn)
+    bool busy = false;                           // whoever has it is in the middle of that
+    std::atomic<bool> tellingRestored { false }, untold { false };
     juce::WeakReference<ProcessorBase> self;     // (made here: the first one can't be made on two threads at once)
     int instanceNumber = 0;
     mutable juce::CriticalSection trackLock;

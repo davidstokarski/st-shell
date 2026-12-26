@@ -59,7 +59,8 @@ public:
     juce::File getUserDirectory() const { return userDir; }
     static constexpr const char* fileExtension = ".stpreset";
 
-    /** Called after any preset is loaded (message thread). */
+    /** Called after a preset is loaded (message thread). Not if it has to wait for another change of the state, or if a session has
+        come after it by then: what has to follow every change of the state belongs in ProcessorBase::stateRestored(). */
     std::function<void()> onPresetLoaded;
 
     /** Parameter IDs that belong to the instance rather than the sound (e.g. a display mode): loading a preset keeps

@@ -113,8 +113,12 @@ void UndoHistoryList::mouseDown (const juce::MouseEvent& e)
     const int i = rowAt (e.getPosition());
     if (i < 0) { if (! getPanel().contains (e.getPosition())) close(); return; }
     const int steps = rows[(size_t) i].steps;
-    for (int k = 0; k < -steps; ++k) undo.undo();
-    for (int k = 0; k < steps; ++k) undo.redo();
+    if (onJump) onJump (steps);
+    else
+    {
+        for (int k = 0; k < -steps; ++k) undo.undo();
+        for (int k = 0; k < steps; ++k) undo.redo();
+    }
     refresh();
 }
 

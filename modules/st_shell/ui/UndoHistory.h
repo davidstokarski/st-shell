@@ -22,6 +22,8 @@ public:
     juce::Point<int> getIdealSize() const;
 
     std::function<void()> onClose;
+    /** Goes so many steps back (below 0) or forth, when the UndoManager isn't to be asked directly. */
+    std::function<void (int steps)> onJump;
 
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;

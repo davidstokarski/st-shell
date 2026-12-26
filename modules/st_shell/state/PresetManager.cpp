@@ -4,18 +4,6 @@ namespace st
 static const juce::Identifier presetNameId ("stPresetName");
 static const juce::Identifier presetIndexId ("stPresetIndex");
 
-/** Writes the current values of the kept parameters into a state about to replace the APVTS state. */
-static void keepCurrentValues (juce::ValueTree& target, juce::AudioProcessorValueTreeState& apvts, const juce::StringArray& ids)
-{
-    for (const auto& id : ids)
-    {
-        auto* p = apvts.getParameter (id);
-        auto child = target.getChildWithProperty ("id", id);
-        if (p != nullptr && child.isValid())
-            child.setProperty ("value", p->convertFrom0to1 (p->getValue()), nullptr);
-    }
-}
-
 //==============================================================================
 juce::ValueTree PresetManager::SharedStates::share (const juce::ValueTree& own)
 {
@@ -168,7 +156,8 @@ void PresetManager::applyState (const juce::ValueTree& state, const juce::String
         if (child.hasType ("PARAM"))
         {
             auto target = merged.getChildWithProperty ("id", child["id"]);
-            if (target.isValid()) target.setProperty ("value", child["value"], nullptr);
+            // (one without a value is at its default: so it is saved after a session that didn't have it)
+            if (target.isValid() && child.hasProperty ("value")) target.setProperty ("value", child["value"], nullptr);
         }
         else
         {
@@ -178,10 +167,12 @@ void PresetManager::applyState (const juce::ValueTree& state, const juce::String
         }
     }
 
-    keepCurrentValues (merged, apvts, keepParameters);
+    const bool isFactory = juce::isPositiveAndBelow (index, (int) presets.size()) && presets[(size_t) index].isFactory;
+    if (const auto* p = dynamic_cast<const ProcessorBase*> (&apvts.processor))
+        p->prepareState (merged, state, isFactory ? ProcessorBase::Origin::factoryPreset : ProcessorBase::Origin::userPreset);
     merged.setProperty (presetNameId, name, nullptr);
     merged.setProperty (presetIndexId, index, nullptr);
-    ProcessorBase::replaceStateOf (apvts, merged);
+    if (! ProcessorBase::replaceStateOf (apvts, merged, keepParameters)) return;     // (what is there in a moment tells of itself: sessionRestored)
     currentIndex = index;
     takeSnapshot();
 
@@ -239,6 +230,7 @@ bool PresetManager::saveUserPreset (const juce::String& rawName, const juce::Str
     auto dir = category.isNotEmpty() ? userDir.getChildFile (juce::File::createLegalFileName (category)) : userDir;
     if (! dir.createDirectory()) return false;
 
+    const auto arrived = ProcessorBase::getArrivals (apvts);
     auto state = ProcessorBase::copyStateOf (apvts);
     state.setProperty (presetNameId, name, nullptr);
     state.removeProperty (presetIndexId, nullptr);
@@ -260,8 +252,7 @@ bool PresetManager::saveUserPreset (const juce::String& rawName, const juce::Str
         if (presets[i].file == file)
             currentIndex = (int) i;
 
-    apvts.state.setProperty (presetNameId, name, nullptr);
-    apvts.state.setProperty (presetIndexId, currentIndex, nullptr);
+    ProcessorBase::setPropertiesOf (apvts, { { presetNameId, name }, { presetIndexId, currentIndex } }, arrived);
     takeSnapshot();
     sendChangeMessage();
     return true;
@@ -337,11 +328,7 @@ void ABCompare::select (int slot)
     slots[(size_t) active] = ProcessorBase::copyStateOf (apvts);
 
     if (slots[(size_t) slot].isValid())
-    {
-        auto next = slots[(size_t) slot].createCopy();
-        keepCurrentValues (next, apvts, keepParameters);
-        ProcessorBase::replaceStateOf (apvts, next);
-    }
+        ProcessorBase::replaceStateOf (apvts, slots[(size_t) slot], keepParameters);
     else
         slots[(size_t) slot] = ProcessorBase::copyStateOf (apvts);
 

@@ -111,7 +111,7 @@ HeaderBar::HeaderBar (ProcessorBase& p) : proc (p), product (JucePlugin_Name)
     }
 
     undoButton.onClick = [this] { proc.undoLastStep(); };
-    redoButton.onClick = [this] { proc.undoManager.redo(); };
+    redoButton.onClick = [this] { proc.redoLastStep(); };
     prevButton.onClick = [this] { proc.presets.loadPrevious(); };
     nextButton.onClick = [this] { proc.presets.loadNext(); };
     saveButton.onClick = [this] { promptSave(); };
@@ -300,6 +300,7 @@ void HeaderBar::showUndoHistory()
             if (safe != nullptr) safe->history.reset();
         });
     };
+    history->onJump = [this] (int steps) { proc.jumpInHistory (steps); };
     const auto size = history->getIdealSize();
     const int m = UndoHistoryList::margin;
     const int x = juce::jlimit (0, juce::jmax (0, parent->getWidth() - size.x), anchor.getX() - m - 4);
@@ -557,13 +558,13 @@ bool EditorBase::keyPressed (const juce::KeyPress& key)
     const auto mods = key.getModifiers();
     if (mods.isCommandDown() && key.getKeyCode() == 'Z')
     {
-        if (mods.isShiftDown()) processorBase.undoManager.redo();
+        if (mods.isShiftDown()) processorBase.redoLastStep();
         else processorBase.undoLastStep();
         return true;
     }
     if (mods.isCommandDown() && key.getKeyCode() == 'Y')
     {
-        processorBase.undoManager.redo();
+        processorBase.redoLastStep();
         return true;
     }
     return false;

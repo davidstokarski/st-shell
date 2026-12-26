@@ -1,7 +1,7 @@
 // ST Shell tests of what every plug-in shares around its sound: saving, undo, factory presets, the header, prompts, typed values
 // and eased values. Console app; exit code = number of failed checks.
-//   StShellTests [--only part,part] [--seconds n] [--shots folder]      parts: header save arrival restore undo prompt typed presets eased multiview
-//   (seconds: how long the restore test goes on, twice)
+//   StShellTests [--only part,part] [--seconds n] [--shots folder]      parts: header save arrival restore wait older learned undo prompt typed presets eased multiview
+//   (seconds: how long the restore, the wait and the learned test go on, the first two twice)
 
 #include <st_shell/st_shell.h>
 #include <st_shell/testing/st_gestures.h>
@@ -202,6 +202,22 @@ void testHeader()
 }
 
 //==============================================================================
+void removePreset (const juce::File& file)
+{
+    file.deleteFile();
+    file.getParentDirectory().deleteFile();                             // (a folder only goes when it is empty)
+    file.getParentDirectory().getParentDirectory().deleteFile();
+}
+
+juce::MemoryBlock changed (const juce::MemoryBlock& session, const std::function<void (juce::XmlElement&)>& change)
+{
+    const auto xml = juce::AudioProcessor::getXmlFromBinary (session.getData(), (int) session.getSize());
+    change (*xml);
+    juce::MemoryBlock data;
+    juce::AudioProcessor::copyXmlToBinary (*xml, data);
+    return data;
+}
+
 /** Notes on which thread the trees are touched. */
 struct Watcher : juce::ValueTree::Listener
 {
@@ -366,6 +382,7 @@ struct Rich : Plugin
     }
 
     void addToSession (juce::ValueTree& window) const override { if (learned.isNotEmpty()) window.setProperty ("learned", learned, nullptr); }
+    bool isWaiting() const { return isSessionWaiting(); }
     float routeDepth() const { const auto r = matrix.getRouting (macro, "freq"); return r.has_value() ? r->depth : 0.0f; }
 
     static constexpr auto macro = st::mod::SourceId::macro (0);
@@ -418,6 +435,19 @@ void testArrival()
     }
     {
         Rich p;
+        p.setStateInformation (loud.getData(), (int) loud.getSize());
+        p.presets.saveUserPreset ("Mine");
+        const auto file = p.presets.getPresets()[(size_t) p.presets.getCurrentIndex()].file;
+        juce::MemoryBlock project;
+        p.getStateInformation (project);
+        Rich again;
+        give (again, project);
+        st::pumpMessages (0.02);
+        check (p.presets.getCurrentName() == "Mine" && p.getProgramName (0) == "Mine" && again.presets.getCurrentName() == "Mine" && ! again.presets.isModified(), "a preset saved under a new name: the window, the host and the project say so (" + p.getProgramName (0) + ", " + again.presets.getCurrentName() + ")");
+        removePreset (file);
+    }
+    {
+        Rich p;
         give (p, loud);
         give (p, dark);
         const auto here = describe (p.saved().get());
@@ -453,6 +483,87 @@ void testArrival()
         give (p, dark);
         p.undoLastStep();
         check (near (p.plain ("gain"), 0.0f) && p.presets.getCurrentName() == "Dark", "undo in between takes nothing of the session back");
+    }
+    {
+        Rich p;
+        p.undoManager.beginNewTransaction();
+        p.set ("gain", -12.0f);
+        p.apvts.copyState();
+        p.undoLastStep();
+        give (p, dark);
+        p.redoLastStep();
+        check (near (p.plain ("gain"), 0.0f) && p.presets.getCurrentName() == "Dark", "nor does redo bring anything back");
+        p.undoManager.beginNewTransaction();
+        p.set ("gain", -12.0f);
+        p.apvts.copyState();
+        juce::Component window;
+        window.setSize (900, 400);
+        st::HeaderBar header (p);
+        window.addAndMakeVisible (header);
+        header.setBounds (0, 0, 900, 44);
+        header.showUndoHistory();
+        give (p, loud);
+        header.getUndoHistory()->onJump (-1);
+        check (near (p.plain ("gain"), 6.0f) && p.presets.getCurrentName() == "Loud", "nor does a click into the list of steps");
+    }
+    // the ways through the history that a user has: the gain was 0, then -12, and a session with 6 is on its way
+    struct Keys : st::EditorBase
+    {
+        explicit Keys (Rich& r) : EditorBase (r, 900, 500) { relayout(); }
+        void layout (juce::Rectangle<int>) override {}
+    };
+    for (const juce::String way : { "undo in the header", "redo in the header", "a click on a step", "Cmd-Z", "Cmd-Shift-Z", "Cmd-Y" })
+        for (const bool waits : { true, false })
+        {
+            const bool forth = way.contains ("redo") || way.endsWith ("Shift-Z") || way.endsWith ("Y"), key = way.startsWith ("Cmd");
+            Rich p;
+            p.undoManager.beginNewTransaction();
+            p.set ("gain", -12.0f);
+            p.apvts.copyState();
+            if (forth) p.undoLastStep();
+            juce::Component window;
+            window.setSize (900, 600);
+            std::unique_ptr<st::HeaderBar> header;
+            std::unique_ptr<Keys> editor;
+            if (key) editor = std::make_unique<Keys> (p);
+            else
+            {
+                header = std::make_unique<st::HeaderBar> (p);
+                window.addAndMakeVisible (*header);
+                header->setBounds (0, 0, 900, 44);
+                if (way.contains ("click")) header->showUndoHistory();
+            }
+            if (waits) give (p, loud);
+            bool done = false;
+            if (key) done = editor->keyPressed (juce::KeyPress (way.endsWith ("Y") ? 'Y' : 'Z', juce::ModifierKeys (juce::ModifierKeys::commandModifier | (way.contains ("Shift") ? juce::ModifierKeys::shiftModifier : 0)), 0));
+            else if (auto* list = header->getUndoHistory())
+            {
+                // the last row is where the history starts
+                const juce::Point<float> at ((float) list->getWidth() * 0.5f, (float) (list->getHeight() - st::UndoHistoryList::margin) - 16.0f);
+                const auto now = juce::Time::getCurrentTime();
+                list->mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, list, list, now, at, now, 1, false));
+                done = true;
+            }
+            else
+                for (auto* c : header->getChildren())
+                    if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && ! done && (b->getTooltip().startsWithIgnoreCase (way.substring (0, 4)) || b->getName().startsWithIgnoreCase (way.substring (0, 4)))) { b->onClick(); done = true; }
+            const float expected = waits ? 6.0f : forth ? -12.0f : 0.0f;
+            check (done && near (p.plain ("gain"), expected), way + (waits ? " leaves a session that waits alone (" : " does its work without one (") + juce::String (p.plain ("gain")) + ")");
+        }
+    {
+        // two in a row before the message thread hears of them, the second with one part only
+        const auto without = [&loud] (const char* part) { return changed (loud, [part] (juce::XmlElement& root) { root.deleteAllChildElementsWithTagName (part); }); };
+        Rich p, q;
+        give (p, dark);
+        elsewhere ([&] { p.set ("time", 1234.0f); });
+        give (p, without ("STATE"));
+        check (near (p.plain ("time"), 1234.0f, 0.01f), "a window alone after a session: what the host has changed since stays");
+        st::pumpMessages (0.02);
+        check (p.presets.getCurrentName() == "Dark" && near (p.plain ("time"), 1234.0f, 0.01f) && p.uiState["tab"] == "tab 1", "and so does the session's state");
+        give (q, dark);
+        give (q, without ("UI"));
+        st::pumpMessages (0.02);
+        check (q.presets.getCurrentName() == "Loud" && q.uiState["tab"] == "tab 2", "a state alone after a session leaves that one's window");
     }
     {
         const auto only = [] (const juce::MemoryBlock& m, const char* gone)
@@ -586,6 +697,681 @@ void testRestoring()
     kept.deleteFile();
     kept.getParentDirectory().deleteFile();                         // (a folder only goes when it is empty)
     kept.getParentDirectory().getParentDirectory().deleteFile();
+}
+
+//==============================================================================
+/** Calls something from the inside of a host's callback, at the first change it hears of (of one parameter, or of any). */
+struct Inside : juce::AudioProcessorListener
+{
+    explicit Inside (juce::AudioProcessor& p) : proc (p) { proc.addListener (this); }
+    ~Inside() override { proc.removeListener (this); }
+    void audioProcessorParameterChanged (juce::AudioProcessor*, int i, float) override { if ((only < 0 || i == only) && armed.exchange (false)) then(); }
+    // (JUCE tells the hosts of an AU only of these two together)
+    void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& d) override { if (d.nonParameterStateChanged && d.latencyChanged) ++told; }
+    juce::AudioProcessor& proc;
+    int only = -1;
+    std::atomic<int> told { 0 };
+    std::function<void()> then;
+    std::atomic<bool> armed { false };
+};
+
+bool waitFor (const std::atomic<bool>& done, int milliseconds = 3000)
+{
+    for (int i = 0; i < milliseconds && ! done; ++i) std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    return done;
+}
+
+/** Which of the sessions of Rich::session() or of the presets something saved is; -1 if it is half one and half another. */
+int whichIsIt (const juce::XmlElement* xml)
+{
+    const auto* state = xml != nullptr ? xml->getChildByName ("STATE") : nullptr;
+    if (state == nullptr) return -1;
+    const auto name = state->getStringAttribute ("stPresetName");
+    const auto is = [state] (const char* id, double v)
+    {
+        const auto* x = state->getChildByAttribute ("id", id);
+        return x != nullptr && std::abs (x->getDoubleAttribute ("value") - v) < 0.01;
+    };
+    const int which = is ("gain", 6.0) && is ("freq", 1000.0) && is ("mix", 50.0) ? 1 : is ("gain", 0.0) && is ("freq", 200.0) && is ("mix", 80.0) ? 2 : -1;
+    if (name != (which == 1 ? "Loud" : "Dark")) return -1;
+    // a session has its parts and its route, a preset neither
+    const auto* parts = state->getChildByName ("PARTS");
+    const auto* routes = state->getChildByName ("MODULATION");
+    const auto* route = routes != nullptr ? routes->getFirstChildElement() : nullptr;
+    if ((parts != nullptr) != (route != nullptr)) return -1;
+    if (parts != nullptr && parts->getFirstChildElement()->getStringAttribute ("name") != "part " + juce::String (which)) return -1;
+    if (route != nullptr && std::abs (route->getDoubleAttribute ("depth") - 0.25 * which) > 0.001) return -1;
+    return which;
+}
+
+/** A host may stop in a callback until a thread of its own is through, and that thread may save, or restore: nobody waits for the
+    other for good, and nothing is saved by halves. */
+void testWaiting()
+{
+    std::printf ("A host whose threads wait for each other\n");
+    Rich source;
+    const juce::MemoryBlock sessions[] = { {}, source.session (1), source.session (2) };
+    const auto set = [&sessions] (Rich& p, int which) { p.setStateInformation (sessions[which].getData(), (int) sessions[which].getSize()); };
+    const auto elsewhere = [] (auto&& what) { std::thread (what).join(); };
+
+    // it saves on another thread, and waits for that, at the first value it hears of
+    const auto savedInside = [&] (const juce::String& what, const std::function<void (Rich&)>& before, const std::function<void (Rich&)>& change)
+    {
+        Rich p;
+        set (p, 1);
+        st::pumpMessages (0.02);
+        before (p);
+        Inside host (p);
+        std::thread other;
+        std::atomic<bool> done { false };
+        bool inTime = false;
+        juce::String name;
+        std::unique_ptr<juce::XmlElement> saved;
+        host.then = [&]
+        {
+            other = std::thread ([&] { name = p.getProgramName (0); juce::ignoreUnused (p.copyUiState()); saved = p.saved(); done = true; });
+            inTime = waitFor (done);
+        };
+        host.armed = true;
+        change (p);
+        const bool called = ! host.armed;
+        if (other.joinable()) other.join();
+        check (called && inTime, what + ": another thread can save meanwhile");
+        const int which = whichIsIt (saved.get());
+        check (which > 0 && name == (which == 1 ? "Loud" : "Dark"), what + ": it saves all of one state (" + name + ", " + juce::String (which) + ")");
+    };
+    const auto nothing = [] (Rich&) {};
+    savedInside ("a preset", nothing, [] (Rich& p) { p.presets.loadPreset (2); });
+    savedInside ("A/B", [&] (Rich& p) { p.ab.toggle(); set (p, 2); }, [] (Rich& p) { p.ab.toggle(); });
+    savedInside ("a session on the message thread", nothing, [&] (Rich& p) { set (p, 2); });
+    savedInside ("a session on a thread of the host", nothing, [&] (Rich& p) { elsewhere ([&] { set (p, 2); }); });
+    for (const bool here : { false, true })
+        for (const juce::String what : { "undo", "redo", "a click into the list of steps" })
+        {
+            Rich p;
+            const auto look = [&] (const std::unique_ptr<juce::XmlElement>& xml)
+            {
+                const auto* s = xml->getChildByName ("STATE");
+                const auto v = [s] (const char* id) { return juce::String (s->getChildByAttribute ("id", id)->getDoubleAttribute ("value"), 0); };
+                return v ("time") + " " + v ("ratio") + " " + v ("mix") + (s->getChildByName ("WIRES") != nullptr ? " wired" : "");
+            };
+            p.settle();
+            p.undoManager.beginNewTransaction();
+            p.set ("time", 700.0f);
+            p.set ("ratio", 30.0f);
+            p.set ("mix", 20.0f);
+            p.apvts.copyState();
+            p.apvts.state.appendChild (juce::ValueTree ("WIRES"), &p.undoManager);
+            if (what == "redo") p.undoLastStep();
+            const auto before = look (p.saved());
+            Inside host (p);
+            juce::String within, name;
+            host.then = [&] { within = look (here ? p.saved() : p.savedElsewhere()); name = p.getProgramName (0); };
+            host.armed = true;
+            if (what == "undo") p.undoLastStep(); else if (what == "redo") p.redoLastStep(); else p.jumpInHistory (-1);
+            const auto after = look (p.saved());
+            check (within == before && after != before && name == p.presets.getCurrentName(), "saved in the middle of " + what + " on " + (here ? "the message thread" : "another thread") + ", it is what was there before (" + before + "; " + within + "; " + after + ")");
+            check (what == "redo" ? p.undoManager.canUndo() && ! p.undoManager.canRedo() : p.undoManager.canRedo() && ! p.undoManager.canUndo(), "and the history is what it should be");
+            check (host.told == 1, "the host is told that there is a newer one (" + juce::String (host.told.load()) + " times)");
+            if (what == "undo") p.redoLastStep(); else p.undoLastStep();
+            check (host.told == 1, "but not if it hasn't saved");
+        }
+    {
+        // what the host has moved just before a step isn't in the trees yet: it is saved all the same, and doesn't end the history
+        Rich p;
+        p.settle();
+        p.undoManager.beginNewTransaction();
+        p.set ("time", 700.0f);
+        p.apvts.copyState();
+        p.undoLastStep();
+        elsewhere ([&] { p.set ("mix", 33.0f); });
+        Inside host (p);
+        double within = 0.0;
+        host.then = [&] { within = p.saved()->getChildByName ("STATE")->getChildByAttribute ("id", "mix")->getDoubleAttribute ("value"); };
+        host.armed = true;
+        p.redoLastStep();
+        check (near ((float) within, 33.0f) && near (p.plain ("mix"), 33.0f) && near (p.plain ("time"), 700.0f), "automation just before redo is saved and stays, and redo works (" + juce::String (within) + ", " + juce::String (p.plain ("time")) + ")");
+    }
+
+    // it restores on another thread, and waits there for the message thread, which does what it likes; what comes later counts
+    const auto meanwhile = [&] (const juce::String& what, const std::function<void (Rich&)>& does, int stays = 2, const std::function<void (Rich&)>& after = {})
+    {
+        Rich p;
+        set (p, 1);
+        st::pumpMessages (0.02);
+        p.undoManager.beginNewTransaction();
+        p.set ("time", 700.0f);
+        p.apvts.copyState();
+        Inside host (p);
+        std::atomic<bool> reached { false }, go { false };
+        bool inTime = false;
+        host.then = [&] { reached = true; inTime = waitFor (go); };
+        host.armed = true;
+        std::thread other ([&] { set (p, 2); });
+        const bool called = waitFor (reached);
+        does (p);
+        go = true;
+        other.join();
+        st::pumpMessages (0.05);
+        check (called && inTime, what + " while a session is being restored: the message thread gets on");
+        const int which = whichIsIt (p.saved().get());
+        check (which == stays && p.presets.getCurrentName() == (stays == 2 ? "Dark" : "Loud") && near (p.plain ("mix"), stays == 2 ? 80.0f : 50.0f) && near (p.plain ("time"), 100.0f)
+               && ! p.undoManager.canUndo() && ! p.presets.isModified(), what + ": in the end it is " + (stays == 2 ? "that session" : "what came later") + " (" + juce::String (which) + ")");
+        if (after) after (p);
+    };
+    meanwhile ("undo", [] (Rich& p) { p.undoLastStep(); });
+    meanwhile ("a preset", [] (Rich& p) { p.presets.loadPreset (1); }, 1, [] (Rich& p) { check (near (p.routeDepth(), 0.0f), "the sound has its routes, too (" + juce::String (p.routeDepth()) + ")"); });
+    meanwhile ("another session on the message thread", [&] (Rich& p) { set (p, 1); }, 1, [] (Rich& p) { check (near (p.routeDepth(), 0.25f), "and its routes (" + juce::String (p.routeDepth()) + ")"); });
+    meanwhile ("the window's size", [] (Rich& p) { p.takeSession(); juce::ignoreUnused (p.getUiScale()); });
+    {
+        std::unique_ptr<juce::XmlElement> saved;
+        meanwhile ("saving", [&] (Rich& p) { saved = p.saved(); });
+        check (whichIsIt (saved.get()) == 2, "and what is saved then is the session, too (" + juce::String (whichIsIt (saved.get())) + ")");
+        meanwhile ("A/B", [&] (Rich& p) { p.ab.copyActiveToOther(); p.ab.toggle(); p.ab.toggle(); }, 2, [] (Rich& p)
+        {
+            p.ab.toggle();
+            check (whichIsIt (p.saved().get()) == 2, "and so is the other one of A/B (" + juce::String (whichIsIt (p.saved().get())) + ")");
+        });
+        juce::File file;
+        meanwhile ("saving a preset", [&] (Rich& p) { p.presets.saveUserPreset ("Dark"); file = p.presets.getPresets()[(size_t) p.presets.getCurrentIndex()].file; });
+        const auto preset = juce::XmlDocument::parse (file);
+        check (whichIsIt (preset.get()) == 2, "and the preset is all of the session (" + juce::String (whichIsIt (preset.get())) + ")");
+        removePreset (file);
+    }
+
+    // the rules one by one, while a thread of the host's is held up at the first value of a session
+    const auto held = [&] (Rich& p, const juce::MemoryBlock& session, const std::function<void()>& does)
+    {
+        Inside host (p);
+        std::atomic<bool> reached { false }, go { false };
+        host.then = [&] { reached = true; waitFor (go, 20000); };
+        host.armed = true;
+        std::thread other ([&] { p.setStateInformation (session.getData(), (int) session.getSize()); });
+        check (waitFor (reached), "(held up)");
+        does();
+        go = true;
+        other.join();
+        for (int i = 0; i < 100 && p.isWaiting(); ++i) st::pumpMessages (0.02);
+        st::pumpMessages (0.02);
+    };
+    const auto opened = [&]
+    {
+        auto p = std::make_unique<Rich>();
+        set (*p, 1);
+        st::pumpMessages (0.02);
+        return p;
+    };
+    // a preset that leaves a parameter alone: that is what the session says, or its default, not the last project's
+    const auto mixless = [&] (bool named)
+    {
+        return changed (sessions[2], [named] (juce::XmlElement& root)
+        {
+            auto* s = root.getChildByName ("STATE");
+            auto* mix = s->getChildByAttribute ("id", "mix");
+            if (named) mix->removeAttribute ("value"); else s->removeChildElement (mix, true);
+        });
+    };
+    const std::pair<juce::MemoryBlock, float> kept[] { { sessions[2], 80.0f }, { mixless (false), 50.0f }, { mixless (true), 50.0f } };
+    for (const auto& one : kept)
+    {
+        const float expected = one.second;
+        const auto p = opened();
+        p->set ("mix", 10.0f);
+        p->apvts.copyState();
+        p->presets.keepParameters = { "mix" };
+        held (*p, one.first, [&p] { p->presets.loadPreset (1); });
+        check (near (p->plain ("mix"), expected) && near (p->plain ("gain"), 6.0f) && p->presets.getCurrentName() == "Loud" && p->uiState["tab"] == "tab 2",
+               "a preset that waits leaves the session its window and its " + juce::String (expected) + " (" + juce::String (p->plain ("mix")) + ")");
+    }
+    // who can't have the turn says so, and sets nothing
+    for (const bool jump : { false, true })
+    {
+        const auto p = opened();
+        p->undoManager.beginNewTransaction();
+        p->set ("time", 700.0f);
+        p->apvts.copyState();
+        float then = 0.0f;
+        bool taken = true, replaced = true;
+        held (*p, sessions[2], [&]
+        {
+            if (jump) p->jumpInHistory (-1); else p->undoLastStep();
+            then = p->plain ("time");
+            taken = p->takeSession();
+            if (jump) replaced = st::ProcessorBase::replaceStateOf (p->apvts, p->apvts.copyState());
+        });
+        check (near (then, 700.0f) && ! taken && replaced == ! jump, juce::String (jump ? "a click into the list of steps" : "undo") + " leaves everything alone (" + juce::String (then) + ")");
+    }
+    // what the host moves while it is held up stays, also when the session gets another name meanwhile
+    {
+        Rich p;
+        p.set ("gain", -6.0f);
+        p.set ("mix", 10.0f);
+        Inside host (p);
+        host.only = p.param ("mix").getParameterIndex();
+        std::atomic<bool> reached { false }, go { false };
+        host.then = [&] { reached = true; waitFor (go, 20000); };
+        host.armed = true;
+        std::thread other ([&] { set (p, 2); });
+        const bool called = waitFor (reached);
+        const float given = p.plain ("gain");
+        elsewhere ([&] { p.set ("gain", -20.0f); });
+        p.presets.saveUserPreset ("Mine");
+        const auto file = p.presets.getPresets()[(size_t) p.presets.getCurrentIndex()].file;
+        go = true;
+        other.join();
+        const float then = p.plain ("gain");
+        for (int i = 0; i < 100 && p.isWaiting(); ++i) st::pumpMessages (0.02);
+        st::pumpMessages (0.02);
+        check (called && near (given, 0.0f) && near (then, -20.0f) && near (p.plain ("gain"), -20.0f) && p.presets.getCurrentName() == "Mine",
+               "automation in the middle of a restore stays when a preset is saved (" + juce::String (then) + ", " + p.presets.getCurrentName() + ")");
+        removePreset (file);
+    }
+    // a preset is saved under a new name: that one stays, whatever is still waiting
+    for (const bool preset : { false, true })
+    {
+        const auto p = opened();
+        juce::File file;
+        held (*p, sessions[2], [&]
+        {
+            if (preset) p->presets.loadPreset (1);
+            p->presets.saveUserPreset ("Mine");
+            file = p->presets.getPresets()[(size_t) p->presets.getCurrentIndex()].file;
+        });
+        const auto name = p->saved()->getChildByName ("STATE")->getStringAttribute ("stPresetName");
+        check (p->presets.getCurrentName() == "Mine" && p->getProgramName (0) == "Mine" && name == "Mine" && ! p->presets.isModified() && near (p->plain ("mix"), preset ? 50.0f : 80.0f)
+               && p->uiState["tab"] == "tab 2" && p->presets.getPresets()[(size_t) p->presets.getCurrentIndex()].file == file, "saved as Mine while " + juce::String (preset ? "a preset" : "the session") + " waits: that is its name (" + p->presets.getCurrentName() + ")");
+        removePreset (file);
+        // but it isn't that of a session that has come since
+        const auto arrived = st::ProcessorBase::getArrivals (p->apvts);
+        elsewhere ([&] { set (*p, 2); });
+        st::ProcessorBase::setPropertiesOf (p->apvts, { { "stPresetName", "Mine" } }, arrived);
+        check (p->getProgramName (0) == "Dark", "one that has come since keeps its own");
+    }
+
+    // it restores on another thread from the inside of what the message thread is doing, waits for that, and saves right there
+    const auto restoredInside = [&] (const juce::String& what, const std::function<void (Rich&)>& change)
+    {
+        Rich p;
+        set (p, 1);
+        st::pumpMessages (0.02);
+        p.undoManager.beginNewTransaction();
+        p.set ("time", 700.0f);
+        p.apvts.copyState();
+        Inside host (p);
+        std::thread other;
+        std::atomic<bool> done { false };
+        bool inTime = false;
+        std::unique_ptr<juce::XmlElement> saved;
+        host.then = [&]
+        {
+            other = std::thread ([&] { set (p, 2); done = true; });
+            inTime = waitFor (done);
+            saved = p.saved();
+        };
+        host.armed = true;
+        change (p);
+        const bool called = ! host.armed;
+        check (near (p.plain ("mix"), 80.0f) && near (p.plain ("time"), 100.0f) && near (p.routeDepth(), 0.5f), "a session restored in the middle of " + what + ": the sound has it when that is through");
+        if (other.joinable()) other.join();
+        check (called && inTime, "both get on");
+        const auto after = p.saved();
+        check (whichIsIt (saved.get()) == 2 && whichIsIt (after.get()) == 2, "what is saved right there and after it is that session (" + juce::String (whichIsIt (saved.get())) + ", " + juce::String (whichIsIt (after.get())) + ")");
+        st::pumpMessages (0.05);
+        check (whichIsIt (p.saved().get()) == 2 && p.presets.getCurrentName() == "Dark" && near (p.plain ("time"), 100.0f) && ! p.undoManager.canUndo() && ! p.undoManager.canRedo(), "and so is what stays");
+    };
+    restoredInside ("a preset", [] (Rich& p) { p.presets.loadPreset (1); });
+    restoredInside ("undo", [] (Rich& p) { p.undoLastStep(); });
+    restoredInside ("a click into the list of steps", [] (Rich& p) { p.jumpInHistory (-1); });
+    restoredInside ("another session", [&] (Rich& p) { set (p, 1); });
+
+    // one that restores in answer to every value it hears of, those of its own session as well: that has no end, but the window goes on
+    for (const int way : { 0, 1, 2, 3 })
+    {
+        const juce::String what = way == 0 ? "a preset" : way == 1 ? "undo" : way == 2 ? "a session" : "a session on a thread of the host";
+        Rich p;
+        set (p, 1);
+        st::pumpMessages (0.05);
+        p.undoManager.beginNewTransaction();
+        p.set ("time", 700.0f);
+        p.apvts.copyState();
+        int restored = 0;
+        bool inside = false;
+        Inside host (p);
+        host.then = [&]
+        {
+            if (! std::exchange (inside, true) && restored < 2000) { set (p, 1 + ++restored % 2); inside = false; }
+            host.armed = true;
+        };
+        host.armed = true;
+        if (way == 0) p.presets.loadPreset (2);
+        if (way == 1) p.undoLastStep();
+        if (way == 2) set (p, 2);
+        if (way == 3) elsewhere ([&] { set (p, 2); });
+        const int then = restored;
+        check (then > 0 && then < 100, what + " with a host that answers every value with a session: it ends after " + juce::String (then));
+        check (whichIsIt (p.saved().get()) == 1 + then % 2, "what is saved is the last one it gave");
+        p.presets.loadPreset (1);
+        check (restored < then + 100, "a preset opened then ends, too (" + juce::String (restored) + ")");
+        host.armed = false;
+        host.then = [] {};
+        for (int i = 0; i < 2; ++i, st::pumpMessages (0.1))
+            check (whichIsIt (p.saved().get()) == 1 && ! st::ProcessorBase::copyStateOf (p.apvts).getChildWithName ("PARTS").isValid(), i == 0 ? "the preset came last: that is saved" : "and stays");
+        check (near (p.plain ("mix"), 50.0f) && near (p.routeDepth(), 0.0f) && p.presets.getCurrentName() == "Loud" && ! p.isWaiting(), "the sound and the trees have it");
+    }
+
+    // one that takes longer than anybody waits for its turn: who comes later doesn't set anything meanwhile, and counts all the same
+    for (const int last : { 0, 1, 2 })
+    {
+        const juce::String what = last == 0 ? "two sessions at once" : last == 1 ? "two sessions at once, then a preset" : "two sessions at once, then a third";
+        Rich p;
+        Inside host (p);
+        std::atomic<bool> reached { false }, go { false };
+        host.then = [&] { reached = true; waitFor (go); };
+        host.armed = true;
+        std::thread one ([&] { set (p, 1); });
+        const bool called = waitFor (reached);
+        const float before = p.plain ("mix");
+        elsewhere ([&] { set (p, 2); });
+        check (called && near (p.plain ("mix"), before) && whichIsIt (p.saved().get()) == 2, what + ": the later one waits, and is what is saved");
+        go = true;
+        one.join();
+        check (near (p.plain ("mix"), 80.0f) && near (p.routeDepth(), 0.5f), "when the first one is through, the sound has it");
+        if (last == 1) p.presets.loadPreset (1);
+        if (last == 2) elsewhere ([&] { set (p, 1); });
+        for (int i = 0; i < 2; ++i, st::pumpMessages (0.1))
+            check (whichIsIt (p.saved().get()) == (last == 0 ? 2 : 1) && near (p.plain ("mix"), last == 0 ? 80.0f : 50.0f) && near (p.routeDepth(), last == 0 ? 0.5f : last == 1 ? 0.0f : 0.25f), i == 0 ? "the last one counts" : "and stays");
+    }
+
+    // a host that does it from the inside of its own callback, on the same thread
+    for (const bool here : { false, true })
+        for (const bool preset : { false, true })
+        {
+            if (preset && ! here) continue;
+            const juce::String what = juce::String (preset ? "a preset" : "a session") + " from the inside of another one, on " + (here ? "the message thread" : "a thread of the host");
+            Rich p;
+            Inside host (p);
+            host.then = [&] { if (preset) p.presets.loadPreset (2); else set (p, 2); };
+            host.armed = true;
+            const auto outer = [&] { if (preset) p.presets.loadPreset (1); else set (p, 1); };
+            if (here) outer(); else elsewhere (outer);
+            check (near (p.plain ("mix"), 80.0f) && near (p.plain ("gain"), 0.0f) && near (p.routeDepth(), preset ? 0.0f : 0.5f), what + ": the sound has the inner one at once");
+            st::pumpMessages (0.05);
+            check (whichIsIt (p.saved().get()) == 2 && p.presets.getCurrentName() == "Dark" && ! p.presets.isModified(), "and it stays");
+            p.set ("gain", -33.0f);
+            const auto its = [] (std::unique_ptr<juce::XmlElement> xml) { return (float) xml->getChildByName ("STATE")->getChildByAttribute ("id", "gain")->getDoubleAttribute ("value"); };
+            check (near (its (p.saved()), -33.0f), "what is changed after it is in the state (" + juce::String (its (p.saved())) + ")");
+        }
+
+    // a host that lets messages through while it is called, where a session arrives at that very moment
+    {
+        Rich p;
+        elsewhere ([&] { set (p, 1); });
+        p.set ("mix", 10.0f);
+        set (p, 1);
+        p.set ("mix", 10.0f);
+        Inside host (p);
+        host.then = [&] { elsewhere ([&] { set (p, 2); }); st::pumpMessages (0.12); };
+        host.armed = true;
+        const int before = p.restored;
+        p.presets.loadPreset (1);
+        check (! host.armed, "messages let through in the middle of a preset");
+        for (int i = 0; i < 40 && p.presets.getCurrentName() != "Dark"; ++i) st::pumpMessages (0.02);
+        st::pumpMessages (0.1);
+        check (! p.isWaiting() && whichIsIt (p.saved().get()) == 2 && p.presets.getCurrentName() == "Dark" && near (p.routeDepth(), 0.5f), "a session that comes then isn't forgotten (" + p.presets.getCurrentName() + ")");
+        check (p.restored > before && ! p.presets.isModified(), "and the plug-in hears of it");
+    }
+
+    // what a session doesn't say is the default, from the first moment on
+    {
+        Rich p;
+        p.set ("time", 700.0f);
+        const auto old = changed (sessions[2], [] (juce::XmlElement& root) { auto* s = root.getChildByName ("STATE"); s->removeChildElement (s->getChildByAttribute ("id", "time"), true); });
+        const auto timeIn = [] (std::unique_ptr<juce::XmlElement> xml) { return (float) xml->getChildByName ("STATE")->getChildByAttribute ("id", "time")->getDoubleAttribute ("value"); };
+        const auto format = [] (std::unique_ptr<juce::XmlElement> xml) { return xml->getChildByName ("STATE")->toString(); };
+        elsewhere ([&] { p.setStateInformation (old.getData(), (int) old.getSize()); });
+        const float heard = p.plain ("time"), saved = timeIn (p.savedElsewhere());
+        st::pumpMessages (0.02);
+        check (near (heard, 100.0f) && near (saved, 100.0f) && near (p.plain ("time"), 100.0f), "a value a session doesn't have isn't the last project's (" + juce::String (heard) + ", " + juce::String (saved) + ")");
+        Rich q;
+        q.apvts.replaceState (juce::ValueTree::fromXml (*juce::AudioProcessor::getXmlFromBinary (old.getData(), (int) old.getSize())->getChildByName ("STATE")));
+        p.setStateInformation (old.getData(), (int) old.getSize());
+        check (format (p.saved()) == format (q.saved()), "and a session is saved again as JUCE does it");
+        elsewhere ([&] { p.setStateInformation (old.getData(), (int) old.getSize()); p.set ("time", 300.0f); });
+        st::pumpMessages (0.02);
+        check (near (p.plain ("time"), 300.0f) && near (timeIn (p.saved()), 300.0f), "what the host sets it to right after that stays (" + juce::String (p.plain ("time")) + ")");
+        // (where it is at its default already, JUCE leaves the value out)
+        Rich fresh;
+        fresh.setStateInformation (old.getData(), (int) old.getSize());
+        fresh.presets.saveUserPreset ("Dark");
+        const int index = fresh.presets.getCurrentIndex();
+        const auto file = fresh.presets.getPresets()[(size_t) index].file;
+        const auto written = juce::XmlDocument::parse (file);
+        const bool isBare = ! written->getChildByName ("STATE")->getChildByAttribute ("id", "time")->hasAttribute ("value");
+        fresh.set ("time", 700.0f);
+        fresh.presets.loadPreset (index);
+        check (isBare && near (fresh.plain ("time"), 100.0f) && near (fresh.plain ("mix"), 80.0f) && ! fresh.presets.isModified(), "nor is it the lowest one in a preset that is saved then (" + juce::String (fresh.plain ("time")) + ")");
+        removePreset (file);
+    }
+
+    // the same without anybody waiting, as often as there is time for: what is saved at any moment is one state, all of it
+    for (const bool restoring : { false, true })
+    {
+        Rich p;
+        set (p, 1);
+        st::pumpMessages (0.02);
+        std::atomic<bool> stop { false };
+        std::atomic<int> saves { 0 }, halves { 0 }, changes { 0 };
+        const auto save = [&] { while (! stop) { if (whichIsIt (p.saved().get()) < 0) ++halves; ++saves; } };
+        std::thread one (save), two (save), host ([&]
+        {
+            for (int i = 0; restoring && ! stop; ++i)
+            {
+                set (p, 1 + i % 2);
+                if (whichIsIt (p.saved().get()) < 0) ++halves;
+                ++changes;
+                std::this_thread::sleep_for (std::chrono::microseconds (300));
+            }
+        });
+        const auto end = juce::Time::getMillisecondCounterHiRes() + 1000.0 * gSeconds;
+        const auto goesOn = [&] { const auto now = juce::Time::getMillisecondCounterHiRes(); return now < end || ((changes <= 20 || saves <= 20) && now < end + 60000.0); };       // (however slow the machine)
+        for (int i = 0; goesOn(); ++i, ++changes)
+        {
+            switch (i % 4)
+            {
+                case 0: p.presets.loadPreset (1 + i / 4 % 2); break;
+                case 1: p.ab.toggle(); break;
+                case 2: set (p, 1 + i / 8 % 2); break;
+                case 3: if (whichIsIt (p.saved().get()) < 0) ++halves; break;
+                default: break;
+            }
+            st::pumpMessages (0.0002);
+        }
+        stop = true;
+        for (auto* t : { &one, &two, &host }) t->join();
+        check (saves > 20 && changes > 20 && halves == 0, juce::String (saves.load()) + " saves during " + juce::String (changes.load()) + " presets, A/B and sessions"
+               + (restoring ? ", some restored on another thread: " : ": ") + juce::String (halves.load()) + " halves");
+    }
+}
+
+/** What an older version saved is put right before anything hears of it. */
+void testPreparing()
+{
+    std::printf ("States from an older version\n");
+    struct Newer : Rich
+    {
+        /** The gain counted twice as much once: what has no mark is from then. */
+        void prepareState (juce::ValueTree& state, const juce::ValueTree& saved, Origin from) const override
+        {
+            origins.add (from == Origin::session ? "session" : from == Origin::userPreset ? "user" : "factory");
+            const bool old = from != Origin::factoryPreset && ! saved.getChildWithName ("HALF").isValid();
+            auto gain = state.getChildWithProperty ("id", "gain");
+            if (old && gain.isValid()) gain.setProperty ("value", 0.5f * (float) gain["value"], nullptr);
+            if (! state.getChildWithName ("HALF").isValid()) state.appendChild (juce::ValueTree ("HALF"), nullptr);
+        }
+        mutable juce::StringArray origins;
+    };
+    const auto isRight = [] (const juce::XmlElement* xml, double gain)
+    {
+        const auto* state = xml != nullptr ? xml->getChildByName ("STATE") : nullptr;
+        return state != nullptr && state->getChildByName ("HALF") != nullptr && std::abs (state->getChildByAttribute ("id", "gain")->getDoubleAttribute ("value") - gain) < 0.01;
+    };
+    Rich source;
+    const auto old = source.session (1);
+    for (const bool here : { true, false })
+    {
+        Newer p;
+        juce::StringArray values;
+        Inside host (p);
+        const auto restore = [&] { p.setStateInformation (old.getData(), (int) old.getSize()); };
+        std::unique_ptr<juce::XmlElement> saved;
+        std::atomic<bool> done { false };
+        std::thread other;
+        host.then = [&]
+        {
+            values.add (juce::String (p.plain ("gain"), 2));
+            other = std::thread ([&] { saved = p.saved(); done = true; });
+            waitFor (done);
+        };
+        host.armed = true;
+        if (here) restore(); else std::thread (restore).join();
+        if (other.joinable()) other.join();
+        const juce::String where = here ? "a session" : "a session on another thread";
+        check (values.joinIntoString (" ") == "3.00" && isRight (saved.get(), 3.0), where + ": the sound and a host that saves just then get it put right (" + values.joinIntoString (" ") + ")");
+        st::pumpMessages (0.02);
+        check (near (p.plain ("gain"), 3.0f) && isRight (p.saved().get(), 3.0) && p.origins.joinIntoString (" ") == "session", where + ": so do the trees, and once (" + p.origins.joinIntoString (" ") + ")");
+    }
+    {
+        source.presets.loadPreset (1);
+        source.presets.saveUserPreset ("Older");
+        const auto file = source.presets.getPresets()[(size_t) source.presets.getCurrentIndex()].file;
+        Newer p;
+        p.presets.loadPreset (1);
+        check (near (p.plain ("gain"), 6.0f) && isRight (p.saved().get(), 6.0) && p.origins.joinIntoString (" ") == "factory", "a factory preset can be marked, and is known as one");
+        p.origins.clear();
+        int index = -1;
+        for (int i = 0; i < (int) p.presets.getPresets().size(); ++i) if (p.presets.getPresets()[(size_t) i].name == "Older") index = i;
+        p.presets.loadPreset (index);
+        check (near (p.plain ("gain"), 3.0f) && isRight (p.saved().get(), 3.0) && p.origins.joinIntoString (" ") == "user" && ! p.presets.isModified(), "one of the user's is put right, and isn't a changed one");
+        p.presets.loadPresetFile (file);
+        check (near (p.plain ("gain"), 3.0f), "nor is one that is opened as a file");
+        removePreset (file);
+    }
+}
+
+/** What only the sound knows is saved with the session it came with, or was learned in. */
+void testLearned()
+{
+    std::printf ("What only the sound knows\n");
+    struct Learner : Rich
+    {
+        void learn (const juce::String& n) { const juce::ScopedLock sl (lock); noise = n; }
+        juce::String get() const { const juce::ScopedLock sl (lock); return noise; }
+        void addToSession (juce::ValueTree& window) const override { if (const auto n = get(); n.isEmpty()) window.removeProperty ("noise", nullptr); else window.setProperty ("noise", n, nullptr); }
+        void takeFromSession (const juce::ValueTree& window) override { learn (window["noise"].toString()); }
+        juce::MemoryBlock with (int which, const juce::String& n) { learn (n); return session (which); }
+        juce::CriticalSection lock;
+        juce::String noise;
+    };
+    const auto noiseIn = [] (const juce::XmlElement* xml) { return xml->getChildByName ("UI")->getStringAttribute ("noise"); };
+    Learner source;
+    const juce::MemoryBlock sessions[] = { source.with (1, {}), source.with (1, "one"), source.with (2, "two") };
+    const auto set = [&sessions] (Rich& p, int which) { p.setStateInformation (sessions[which].getData(), (int) sessions[which].getSize()); };
+    for (const bool here : { true, false })
+        for (const int which : { 0, 2 })
+        {
+            const juce::String expected = which == 0 ? "" : "two", what = juce::String (which == 0 ? "a session without" : "a session") + (here ? " on the message thread" : " on a thread of the host");
+            Learner p;
+            set (p, 1);
+            st::pumpMessages (0.02);
+            p.learn ("newer");
+            check (noiseIn (p.saved().get()) == "newer" && noiseIn (p.savedElsewhere().get()) == "newer", "what was learned since is saved");
+            p.set ("mix", 10.0f);
+            Inside host (p);
+            std::unique_ptr<juce::XmlElement> inside;
+            host.then = [&] { inside = p.savedElsewhere(); };
+            host.armed = true;
+            const auto restore = [&] { set (p, which); };
+            if (here) restore(); else std::thread (restore).join();
+            check (inside != nullptr && noiseIn (inside.get()) == expected, what + ": what a host saves in the middle of it has the session's");
+            check (p.get() == expected && noiseIn (p.savedElsewhere().get()) == expected, "the sound has it at once");
+            p.learn ("newest");
+            check (noiseIn (p.savedElsewhere().get()) == "newest" && noiseIn (p.saved().get()) == "newest", "what is learned right after it counts");
+            st::pumpMessages (0.02);
+            check (p.get() == "newest" && noiseIn (p.saved().get()) == "newest", "a moment later, too (" + p.get() + ")");
+        }
+    for (const bool here : { true, false })
+        for (const bool nested : { true, false })
+        {
+            Learner p;
+            p.set ("mix", 10.0f);
+            Inside host (p);
+            host.then = [&] { if (nested) set (p, 2); else std::thread ([&] { set (p, 2); }).join(); };
+            host.armed = true;
+            const auto restore = [&] { set (p, 1); };
+            if (here) restore(); else std::thread (restore).join();
+            const auto at = p.get();
+            st::pumpMessages (0.05);
+            const auto saved = p.saved();
+            check (at == "two" && p.get() == "two" && noiseIn (saved.get()) == "two" && whichIsIt (saved.get()) == 2, "a session in the middle of another one brings its own (" + at + ", " + p.get() + ")");
+        }
+    // a session without a window part says nothing of it
+    const auto bare = changed (sessions[2], [] (juce::XmlElement& root) { root.deleteAllChildElementsWithTagName ("UI"); });
+    const auto setBare = [&bare] (Rich& p) { p.setStateInformation (bare.getData(), (int) bare.getSize()); };
+    for (const bool heard : { true, false })
+    {
+        Learner p;
+        std::thread ([&] { set (p, 1); }).join();
+        if (heard) st::pumpMessages (0.02);
+        p.learn ("since");
+        Inside host (p);
+        std::unique_ptr<juce::XmlElement> inside;
+        host.then = [&] { inside = p.savedElsewhere(); };
+        host.armed = true;
+        std::thread ([&] { setBare (p); }).join();
+        const auto at = p.get();
+        st::pumpMessages (0.02);
+        check (inside != nullptr && noiseIn (inside.get()) == "since" && at == "since" && p.get() == "since" && noiseIn (p.saved().get()) == "since",
+               juce::String ("one without a window part") + (heard ? "" : ", right after another session,") + " leaves what was learned (" + (inside != nullptr ? noiseIn (inside.get()) : juce::String()) + ", " + at + ", " + p.get() + ")");
+    }
+    {
+        // nor does a preset that is opened while that one is held up bring back what the session before it knew
+        Learner p;
+        std::thread ([&] { set (p, 1); }).join();
+        p.learn ("since");
+        Inside host (p);
+        std::atomic<bool> reached { false }, go { false };
+        host.then = [&] { reached = true; waitFor (go, 20000); };
+        host.armed = true;
+        std::thread other ([&] { setBare (p); });
+        const bool called = waitFor (reached);
+        p.presets.loadPreset (1);
+        go = true;
+        other.join();
+        for (int i = 0; i < 100 && p.isWaiting(); ++i) st::pumpMessages (0.02);
+        check (called && p.get() == "since" && noiseIn (p.saved().get()) == "since" && p.presets.getCurrentName() == "Loud", "and a preset opened meanwhile leaves it, too (" + p.get() + ")");
+    }
+    {
+        // as often as there is time for
+        Learner p;
+        set (p, 1);
+        std::atomic<bool> stop { false };
+        std::atomic<int> saves { 0 }, wrong { 0 };
+        const auto save = [&]
+        {
+            const auto xml = p.saved();
+            if (const int which = whichIsIt (xml.get()); which < 0 || noiseIn (xml.get()) != (which == 1 ? "one" : "two")) ++wrong;
+            ++saves;
+        };
+        const auto host = [&] (int first) { for (int i = first; ! stop; ++i) { set (p, 1 + i % 2); std::this_thread::sleep_for (std::chrono::microseconds (200)); } };
+        std::thread one (host, 0), two (host, 1), saver ([&] { while (! stop) save(); });
+        const auto end = juce::Time::getMillisecondCounterHiRes() + 1000.0 * gSeconds;
+        while (juce::Time::getMillisecondCounterHiRes() < end) { st::pumpMessages (0.001); save(); }
+        stop = true;
+        for (auto* t : { &one, &two, &saver }) t->join();
+        st::pumpMessages (0.05);
+        save();
+        check (saves > 20 && wrong == 0, juce::String (saves.load()) + " saves while two threads restore: " + juce::String (wrong.load()) + " with another one's");
+    }
 }
 
 //==============================================================================
@@ -1472,7 +2258,7 @@ int main (int argc, char** argv)
     }
     {
         juce::ScopedJuceInitialiser_GUI juceInit;
-        const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "arrival", testArrival }, { "restore", testRestoring }, { "undo", testUndo }, { "prompt", testPrompt },
+        const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "arrival", testArrival }, { "restore", testRestoring }, { "wait", testWaiting }, { "older", testPreparing }, { "learned", testLearned }, { "undo", testUndo }, { "prompt", testPrompt },
                                                             { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased }, { "multiview", testMultiView }, { "blur", testBlur }, { "clock", testClock },
                                                             { "glass", testGlass }, { "imageinpath", testImageInPath }, { "still", testStillPicture }, { "limit", testPictureLimit } };
         for (const auto& [name, test] : parts)

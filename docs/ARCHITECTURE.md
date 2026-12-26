@@ -57,7 +57,8 @@ compiled, so **register new files in the aggregator** or they won't build. On Ap
 - Hosts save on any thread. `getStateInformation` away from the message thread doesn't touch the live trees: it takes the
   parameters' atomics and a copy of everything else that `ProcessorBase` renews with every change. So change `apvts.state` and
   `uiState` on the message thread, and what is in them is saved. What only the sound knows (a learned noise profile) is added in
-  `addToSession (window)`, a copy, not in `uiState` from there.
+  `addToSession (window)`, a copy, not in `uiState` from there, and goes back in `takeFromSession (window)`: given to the sound after
+  `ProcessorBase::setStateInformation()` instead, it can be that of another session when two come at once.
 - Some hosts restore on a thread of their own, too, with the window open. **`apvts.state`, `uiState` and the undo history belong to
   the message thread, which may read them directly for that reason**: a session restored elsewhere only gives the sound its values
   and routes at once (the host may bounce right away) and waits. The message thread puts it into the trees a moment later, then
@@ -67,6 +68,22 @@ compiled, so **register new files in the aggregator** or they won't build. On Ap
     that is only looked at to `stateRestored()`.
   - A sound that needs more of the state than its parameters is a `st::SessionListener` (as `ModMatrix` is, by itself).
   - Replace the whole state with `ProcessorBase::replaceStateOf (apvts, tree)`, as presets and A/B do: it keeps the order.
+  - What an older version saved is put right in `prepareState()`, not in `stateRestored()`: that comes after the sound, and a host
+    that saves meanwhile, have had it as it was.
+- **A host is called with every parameter that is set, and may stop in its callback until a thread of its own has saved or restored.**
+  So the shell holds no lock then that another thread waits for without an end, and it says what a session, a preset or A/B is
+  putting in before it sets the first value: a host that saves meanwhile gets that, all of it, without waiting. In the middle of
+  undo and redo it gets the state from before the step, and is told afterwards that the state has changed. (What it automates
+  itself at that moment is not in what it saves then.)
+  - One at a time changes the state as a whole (`ProcessorBase::Turn`), and nobody else sets the parameters meanwhile. Who comes
+    then waits for its turn for a tenth of a second at most. After that it leaves what it has, a session or a preset, to whoever has
+    the turn, who puts it in before giving the turn back. So the last one counts, all of it, never a mix.
+  - `setStateInformation()` then returns before the sound has the session: only when another change is held up in the host.
+  - Undo and redo need the turn, and do nothing without it.
+  - A host that restores in answer to every value, those of its own session as well, never comes to an end. So nobody puts in more
+    than ten in one turn; the rest goes on with a message.
+  - What JUCE holds itself stays: one lock per parameter, while a host is told of that one.
+- Go through the undo history with `undoLastStep()`, `redoLastStep()` and `jumpInHistory()`, not with the `UndoManager` directly.
 - Values reach the state, and with it the undo history, a moment after the parameters. `undoManager.takeValues()` (or
   `apvts.copyState()`) writes them now, on the message thread; the controls do it at both ends of a gesture.
 
