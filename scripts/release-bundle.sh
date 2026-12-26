@@ -39,6 +39,7 @@ rm -rf "$WORK" "$STAGE"
 mkdir -p "$WORK" "$STAGE"
 
 VERSIONS=()
+SOURCES=()
 for entry in "${PLUGINS[@]}"; do
     read -r repo slug product <<< "$entry"
     tag="$(gh release view -R "$OWNER/$repo" --json tagName --jq .tagName)"
@@ -49,6 +50,7 @@ for entry in "${PLUGINS[@]}"; do
     ditto "$src/$product.vst3" "$STAGE/$product.vst3"
     ditto "$src/$product.component" "$STAGE/$product.component"
     VERSIONS+=("$product ${tag#v}")
+    SOURCES+=("https://github.com/$OWNER/$repo/tree/$tag")
 done
 
 {
@@ -64,6 +66,7 @@ done
     echo "   It finds the plug-ins in either Library and asks for your Mac password (nothing shows while you type)."
     echo "4. Restart your DAW (Logic: it rescans Audio Units on launch)."
 } > "$STAGE/INSTALL.txt"
+"$ROOT/scripts/add-licenses.sh" "$STAGE" "The ST plug-ins, $DATE" "${SOURCES[@]}"
 
 VERSIONED="$DIST/ST-Plugins-$DATE-macOS.zip"
 STABLE="$DIST/ST-Plugins-macOS.zip"

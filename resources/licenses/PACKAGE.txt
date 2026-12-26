@@ -1,0 +1,14 @@
+@PRODUCT@
+Copyright (C) 2026 David Stokarski (Stokarski Studios)
+
+This is free software: you can use it, change it and pass it on under the terms of the GNU Affero General Public License,
+version 3, which follows below. It comes with ABSOLUTELY NO WARRANTY. If you pass it on, keep this file and
+THIRD-PARTY-LICENSES.txt (the parts that others made) with it.
+
+The license does not cover the ST names and logo: a changed version needs a name and a logo of its own.
+
+Source code:
+@SOURCE@
+
+----------------------------------------------------------------------------------------------------
+

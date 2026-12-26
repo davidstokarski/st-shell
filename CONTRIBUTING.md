@@ -41,5 +41,10 @@ on the affected repo instead.
 
 ## Licensing
 
-Unless a repo has a LICENSE file saying otherwise, all rights are reserved by the author. By submitting a
-pull request you agree your contribution may be used, modified and distributed as part of the project.
+ST Shell and every plugin are under the GNU Affero General Public License, version 3 (the `LICENSE` file in each repo).
+You keep the copyright in what you contribute. By submitting a pull request you agree that:
+
+- your contribution is licensed under the AGPL-3.0 like the rest of the project;
+- David Stokarski may also license it under other terms, now or later, free of charge and for good (this keeps, for example,
+  a separately licensed edition possible);
+- you have the right to submit it: it is your own work, or its license allows both of the above and you say where it is from.

@@ -58,6 +58,7 @@ for p in $PLUGINS; do
     done
 done
 install -m 755 "$ROOT/resources/linux/install.sh" "$STAGE/install.sh"
+"$ROOT/scripts/add-licenses.sh" "$STAGE" "The ST plug-ins" $(printf "https://github.com/$OWNER/%s " $PLUGINS)
 cat "$TMP"/*.missing 2>/dev/null || true
 
 # (macOS' tar would otherwise add its own "._" files)

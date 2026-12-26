@@ -20,5 +20,5 @@
 9. **Windows**: copy `st-sat/.github/workflows/windows.yml`, change the folder and test names (WINDOWS.md).
    **Linux**: the same with `linux.yml` (LINUX.md).
 10. **README** with screenshot (`docs/screenshot.png`) and the download link (RELEASING.md), and a short `CLAUDE.md`
-   pointing back to these docs.
+   pointing back to these docs. Copy `LICENSE` and the README's License section from ST Sat.
 11. If you built something reusable, move it into the shell and document it in COMPONENTS.md.

@@ -64,4 +64,15 @@ cmake --build build-tests
 ./build-tests/tests/StReverbTests_artefacts/Release/StReverbTests --quick
 ```
 
-Inter typeface © The Inter Project Authors, SIL Open Font License (see `resources/fonts`).
+## License
+
+Copyright © 2026 David Stokarski. ST Shell is free software under the
+[GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`), and so is every version published before the
+license was added. Use it, change it and share it, also in plug-ins of your own: whoever gets a copy from you, changed or
+not, gets the same license and the source code. There is no warranty.
+
+The license does not cover the names "ST Shell" and "Stokarski Studios" or the ST logo (its section 7e). Pass on unchanged
+copies under them, but give your own plug-ins and changed versions a name and a logo of their own.
+
+Built on [JUCE](https://juce.com) (AGPL-3.0), with the Inter typeface © The Inter Project Authors (SIL Open Font License).
+All licenses of parts by others: [THIRD-PARTY-LICENSES.txt](resources/licenses/THIRD-PARTY-LICENSES.txt).

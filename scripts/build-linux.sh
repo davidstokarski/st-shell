@@ -257,6 +257,7 @@ cp -R "$VST3" "$APP" "$folder/"
 if [[ -d "$ART/Standalone/Helpers" ]]; then cp -R "$ART/Standalone/Helpers" "$folder/"; fi
 install -m 755 "$SHELL_DIR/resources/linux/install.sh" "$folder/install.sh"
 sed "s/@PRODUCT@/$PRODUCT/g; s/@VERSION@/$VERSION/g" "$SHELL_DIR/resources/linux/INSTALL.txt" > "$folder/INSTALL.txt"
+"$SHELL_DIR/scripts/add-licenses.sh" "$folder" "$PRODUCT $VERSION" "$ROOT" || die "no license texts"
 chmod -R u+rwX,go+rX,go-w "$folder"
 tar -C "$stage" --owner=0 --group=0 --numeric-owner -czf "$DIST/$SLUG-$VERSION-Linux.tar.gz" "$PRODUCT $VERSION" || die "packaging failed"
 rm -r "${stage:?}"

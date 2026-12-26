@@ -5,6 +5,8 @@ Every ST plugin repo ships its binaries as a GitHub Release with one zip contain
 ```
 ST <Name> <version>/
   INSTALL.txt
+  LICENSE.txt                 # the AGPL, with links to the source code of exactly this build
+  THIRD-PARTY-LICENSES.txt    # JUCE, Inter and the libraries inside JUCE
   ST <Name>.vst3
   ST <Name>.component
 ```
@@ -21,6 +23,7 @@ The README links to the stable asset name so the link never changes:
 2. builds the `<Target>_VST3` and `<Target>_AU` targets, and stops unless every binary has both slices and really
    runs from macOS 11 on (`vtool -show-build`, "minos")
 3. stages the bundles, ad-hoc signs them (`codesign --force --deep --sign -`), writes `INSTALL.txt`
+   and adds the license texts with the shell's `scripts/add-licenses.sh`
 4. zips with `ditto -c -k --norsrc --noextattr --noqtn --keepParent` (no `__MACOSX` clutter) as both
    `<Slug>-<version>-macOS.zip` and `<Slug>-macOS.zip`
 5. creates the GitHub release `v<version>` or replaces its assets (`gh release upload --clobber`)
@@ -47,6 +50,16 @@ The same with `scripts/release-linux.sh` ([LINUX.md](LINUX.md)): `<Slug>-<versio
 
 The website offers macOS, Windows and Linux for every plug-in, so a release isn't finished until it has all three. Make it a
 draft, add the files, then publish: its links point at the latest release.
+
+## License
+
+The plug-ins and the shell are under the AGPL-3.0. Whoever gets a build must also get the license and the way to its source
+code, so every package has `LICENSE.txt` and `THIRD-PARTY-LICENSES.txt`: `scripts/add-licenses.sh` writes them
+(`build-windows.ps1` on Windows). The links in it name the commits that were built, so push before you release.
+
+After a JUCE update, or when a plug-in starts using a library or a JUCE module that brings one, bring
+`resources/licenses/THIRD-PARTY-LICENSES.txt` up to date. JUCE lists what is inside it in `JUCE.spdx.json`. Only take in code
+whose license goes together with the AGPL-3.0 (MIT, BSD, ISC, zlib, Apache 2.0, GPL-3.0 do).
 
 ## Notes
 

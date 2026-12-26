@@ -60,6 +60,7 @@ for p in $PLUGINS; do
     done
 done
 cp "$ROOT/resources/windows/Install.cmd" "$STAGE/"
+"$ROOT/scripts/add-licenses.sh" "$STAGE" "The ST plug-ins" $(printf "https://github.com/$OWNER/%s " $PLUGINS)
 cat "$TMP"/*.missing 2>/dev/null || true
 
 (cd "$ROOT/dist" && rm -f ST-Plugins-Windows.zip && ditto -c -k --norsrc --noextattr --noqtn --keepParent "$NAME" ST-Plugins-Windows.zip)

@@ -64,6 +64,15 @@ function Artefact ([string] $build, [string] $target) {
         Select-Object -First 1 -ExpandProperty FullName
 }
 
+function SourceLink ([string] $repo) {   # the commit that is built, on GitHub
+    $url = git -C $repo remote get-url origin
+    if ($LASTEXITCODE -ne 0) { throw "no git remote in $repo" }
+    $commit = git -C $repo rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { throw "no git commit in $repo" }
+    $url = $url -replace '^git@github\.com:', 'https://github.com/' -replace '^https://[^@/]*@', 'https://' -replace '\.git$', ''
+    "$url/tree/$commit"
+}
+
 #---------------------------------------------------------------------------------------------------------------------
 if ($Plugin -eq "") {
     $root = $shell; $build = Join-Path $root "build-windows"
@@ -156,6 +165,12 @@ else {
     Copy-Item (Join-Path $shell "resources\windows\Install.cmd") $stage
     (Get-Content (Join-Path $shell "resources\windows\INSTALL.txt") -Raw).Replace("@PRODUCT@", $product).Replace("@VERSION@", $version) |
         Set-Content (Join-Path $stage "INSTALL.txt") -NoNewline
+    # The license texts, as in add-licenses.sh
+    $source = "  $(SourceLink $root)`n  $(SourceLink $shell)"
+    $licenses = Join-Path $shell "resources\licenses"
+    (Get-Content (Join-Path $licenses "PACKAGE.txt") -Raw).Replace("@PRODUCT@", "$product $version").Replace("@SOURCE@", $source) +
+        (Get-Content (Join-Path $shell "LICENSE") -Raw) | Set-Content (Join-Path $stage "LICENSE.txt") -NoNewline
+    Copy-Item (Join-Path $licenses "THIRD-PARTY-LICENSES.txt") $stage
     Compress-Archive $stage (Join-Path $dist "$slug-$version-Windows.zip") -Force
     Remove-Item $stage -Recurse -Force
     Get-ChildItem $dist -Filter *.zip | Format-Table Name, Length
