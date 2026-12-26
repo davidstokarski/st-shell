@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Animation.h"
+#include "StillPicture.h"
 #include "ModulationZones.h"
 #include "Knob.h"
 #include "FrequencyScale.h"

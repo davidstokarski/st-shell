@@ -145,20 +145,25 @@ public:
     void tick (double dt)
     {
         const float v = matrix.getSourceValueNormalised (index);
-        bool dirty = false;
+        bool dirty = false, headOnly = false;
 
         if (id.kind == mod::SourceKind::lfo)
         {
             const int shape = juce::roundToInt (rawParam (matrix, id, mod::ids::shape));
             const float phaseOffset = rawParam (matrix, id, mod::ids::phase);
             const float phase = matrix.getLfoPhase (id.index);
+            headOnly = Theme::get().isSilk() && ! usesTrace();
             const bool bip = matrix.isSourceBipolar (index);
             if (shape != lastShape || ! juce::exactlyEqual (phaseOffset, lastPhaseOffset) || bip != lastBipolar)
             {
                 lastShape = shape; lastPhaseOffset = phaseOffset; lastBipolar = bip;
                 dirty = true;
             }
-            if (std::abs (phase - lastPhase) > 0.0005f || std::abs (v - lastValue) > 0.001f)
+            if (headOnly)
+            {
+                if (const auto head = lfoHead(); head.getDistanceFrom (shownHead) > 0.1f) { shownHead = head; dirty = true; }
+            }
+            else if (std::abs (phase - lastPhase) > 0.0005f || std::abs (v - lastValue) > 0.001f)
                 dirty = true;
             lastPhase = phase;
         }
@@ -178,12 +183,12 @@ public:
             }
         }
 
-        if (std::abs (v - lastValue) > 0.002f && ! usesTrace())
+        if (std::abs (v - lastValue) > 0.002f && ! usesTrace() && ! headOnly)
             dirty = true;
         lastValue = v;
 
         // live halo around the connector
-        if (std::abs (v - haloValue) > 0.01f)
+        if (! Theme::get().isSilk() && std::abs (v - haloValue) > 0.01f)
         {
             haloValue = v;
             repaint (getConnectorArea().toNearestInt());
@@ -206,6 +211,42 @@ public:
         if (sel)  border = colour.withAlpha (0.38f).interpolatedWith (t.stroke, 0.35f);
         if (open) border = colour.withAlpha (0.75f);
 
+        const auto c = getConnectorCentre();
+        const bool connHover = hoverPart == Part::connector || strip.getDraggingSource() == index;
+        const bool nameHover = hoverPart == Part::name;
+
+        if (t.isSilk() && isMacro())
+        {
+            const Look look { macroHot() ? 1 : 0, macroValue, false, border.getARGB(), colour.getARGB(), connHover, nameHover, open };
+            still.draw (g, *this, getLocalBounds(), look, [&] (juce::Graphics& p)
+            {
+                paintTileFrame (p, tile, tileRadius + 1.0f, border);
+                paintSilkMacro (p, tile);
+                paintLabels (p, c, connHover, nameHover, open);
+            });
+            return;
+        }
+        if (t.isSilk())
+        {
+            // Only the head and a trace move. When the tile alone is repainted for that, a few shapes are cheaper than a picture;
+            // when a display behind it moves and all of this is painted again and again, a picture of the rest is.
+            // (Repainting just a spot around the head is no gain: on macOS so small an area costs twice as much as the tile.)
+            const bool trace = usesTrace();
+            auto paintStill = [&] (juce::Graphics& p, bool labels)
+            {
+                paintTileFrame (p, tile, tileRadius, border);
+                if (! trace) paintLfoCurve (p, tile);
+                if (labels) paintLabels (p, c, connHover, nameHover, open);
+            };
+            if (tile.expanded (2.5f).contains (g.getClipBounds().toFloat())) paintStill (g, false);
+            else still.draw (g, *this, getLocalBounds(), { trace ? -1 : lfoShape(), trace ? 0.0f : rawParam (matrix, id, mod::ids::phase),
+                                                           ! trace && matrix.isSourceBipolar (index), border.getARGB(), colour.getARGB(), connHover, nameHover, open },
+                             [&] (juce::Graphics& p) { paintStill (p, true); });
+            if (trace) paintTrace (g, tile);
+            else       drawHead (g, lfoHead());
+            return;
+        }
+
         paintTileFrame (g, tile, isMacro() ? tileRadius + 1.0f : tileRadius, border);
 
         {
@@ -219,9 +260,13 @@ public:
             else                          paintLfo (g, tile);
         }
 
-        // connector (drawn after the tile so it can sit on a tall macro tile's top edge)
-        const auto c = getConnectorCentre();
-        const bool connHover = hoverPart == Part::connector || strip.getDraggingSource() == index;
+        paintLabels (g, c, connHover, nameHover, open);
+    }
+
+    /** Connector (drawn after the tile so it can sit on a tall macro tile's top edge), name and chevron. */
+    void paintLabels (juce::Graphics& g, juce::Point<float> c, bool connHover, bool nameHover, bool open) const
+    {
+        const auto& t = Theme::get();
         g.setColour (colour.withAlpha (t.isSilk() ? 0.0f : 0.03f + 0.08f * haloValue));
         g.fillEllipse (juce::Rectangle<float> (ModulationStrip::connectorRadius * 4.2f, ModulationStrip::connectorRadius * 4.2f).withCentre (c));
         paint::connectorDot (g, c, ModulationStrip::connectorRadius, colour, connHover);
@@ -233,7 +278,6 @@ public:
         const float textW = fonts::stringWidth (font, name);
         const float chevW = 9.0f, gap = t.isSilk() ? 7.0f : 5.0f;
         auto row = nameArea.withSizeKeepingCentre (juce::jmin (nameArea.getWidth(), textW + gap + chevW), nameArea.getHeight());
-        const bool nameHover = hoverPart == Part::name;
         g.setColour (nameHover || open ? t.text : t.text.withAlpha (t.isSilk() ? 0.92f : 0.82f));
         g.setFont (font);
         g.drawText (name, row.removeFromLeft (textW + 1.0f), juce::Justification::centredLeft, false);
@@ -371,6 +415,21 @@ private:
     float lastValue = -1.0f, lastPhase = -1.0f, lastPhaseOffset = 0.0f, haloValue = 0.0f;
     int lastShape = -1;
     bool lastBipolar = true;
+    juce::Point<float> shownHead;
+
+    /** Silk style: all the tile shows besides the moving head and trace. (A macro: whether its value is shown, and that.) */
+    struct Look
+    {
+        int shape; float phase; bool bipolar;
+        juce::uint32 border, colour;
+        bool connHover, nameHover, open;
+        bool operator== (const Look& o) const noexcept
+        {
+            return shape == o.shape && juce::exactlyEqual (phase, o.phase) && bipolar == o.bipolar && border == o.border && colour == o.colour
+                && connHover == o.connHover && nameHover == o.nameHover && open == o.open;
+        }
+    };
+    StillPicture<Look> still;
 
     // macro
     juce::RangedAudioParameter* macroParam = nullptr;
@@ -382,7 +441,7 @@ private:
     {
         if (id.kind == mod::SourceKind::envelope) return true;
         if (id.kind == mod::SourceKind::lfo)
-            return mod::isRandomShape ((mod::LfoShape) juce::jlimit (0, mod::numLfoShapes - 1, juce::roundToInt (rawParam (matrix, id, mod::ids::shape))));
+            return mod::isRandomShape ((mod::LfoShape) lfoShape());
         return false;
     }
 
@@ -441,11 +500,37 @@ private:
     //==============================================================================
     juce::Rectangle<float> plotArea (juce::Rectangle<float> tile) const { return tile.reduced (9.0f, 13.0f); }
 
+    int lfoShape() const { return juce::jlimit (0, mod::numLfoShapes - 1, juce::roundToInt (rawParam (matrix, id, mod::ids::shape))); }
+
+    /** Where the LFO is on its curve. */
+    juce::Point<float> lfoHead() const
+    {
+        const auto plot = plotArea (getTileArea());
+        float raw = matrix.getLfoPhase (id.index) - rawParam (matrix, id, mod::ids::phase) / 360.0f;
+        raw -= std::floor (raw);
+        return { plot.getX() + raw * plot.getWidth(), plot.getBottom() - juce::jlimit (0.0f, 1.0f, matrix.getSourceValueNormalised (index)) * plot.getHeight() };
+    }
+
     void paintLfo (juce::Graphics& g, juce::Rectangle<float> tile)
+    {
+        paintLfoCurve (g, tile);
+
+        // playhead
+        const auto head = lfoHead();
+        {
+            juce::ColourGradient line (colour.withAlpha (0.0f), head.x, tile.getY() + 6.0f, colour.withAlpha (0.0f), head.x, tile.getBottom() - 6.0f, false);
+            line.addColour (0.5, colour.withAlpha (0.28f));
+            g.setGradientFill (line);
+            g.fillRect (head.x - 0.5f, tile.getY() + 6.0f, 1.0f, tile.getHeight() - 12.0f);
+        }
+        drawHead (g, head);
+    }
+
+    void paintLfoCurve (juce::Graphics& g, juce::Rectangle<float> tile) const
     {
         const auto& t = Theme::get();
         const auto plot = plotArea (tile);
-        const auto shape = (mod::LfoShape) juce::jlimit (0, mod::numLfoShapes - 1, juce::roundToInt (rawParam (matrix, id, mod::ids::shape)));
+        const auto shape = (mod::LfoShape) lfoShape();
         const float offset = rawParam (matrix, id, mod::ids::phase) / 360.0f;
         const bool bipolar = matrix.isSourceBipolar (index);
         auto yFor = [&plot] (float v01) { return plot.getBottom() - juce::jlimit (0.0f, 1.0f, v01) * plot.getHeight(); };
@@ -469,9 +554,6 @@ private:
         if (t.isSilk())
         {
             silkCurve (g, curve, bipolar ? yFor (0.5f) : plot.getBottom(), plot);
-            float raw = matrix.getLfoPhase (id.index) - offset;
-            raw -= std::floor (raw);
-            drawHead (g, { plot.getX() + raw * plot.getWidth(), yFor (matrix.getSourceValueNormalised (index)) });
             return;
         }
 
@@ -487,18 +569,6 @@ private:
         }
 
         paint::glowStroke (g, curve, colour, 1.5f, 3.0f);
-
-        // playhead
-        float raw = matrix.getLfoPhase (id.index) - offset;
-        raw -= std::floor (raw);
-        const juce::Point<float> head (plot.getX() + raw * plot.getWidth(), yFor (matrix.getSourceValueNormalised (index)));
-        {
-            juce::ColourGradient line (colour.withAlpha (0.0f), head.x, tile.getY() + 6.0f, colour.withAlpha (0.0f), head.x, tile.getBottom() - 6.0f, false);
-            line.addColour (0.5, colour.withAlpha (0.28f));
-            g.setGradientFill (line);
-            g.fillRect (head.x - 0.5f, tile.getY() + 6.0f, 1.0f, tile.getHeight() - 12.0f);
-        }
-        drawHead (g, head);
     }
 
     void paintTrace (juce::Graphics& g, juce::Rectangle<float> tile)
@@ -554,11 +624,13 @@ private:
         g.strokePath (curve, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
+    bool macroHot() const noexcept { return hoverPart == Part::tile || macroDragging; }
+
     /** Silk style: a thin slot with a filled line and a slim cap. */
     void paintSilkMacro (juce::Graphics& g, juce::Rectangle<float> tile)
     {
         const auto& t = Theme::get();
-        const bool hot = hoverPart == Part::tile || macroDragging;
+        const bool hot = macroHot();
         const auto slot = juce::Rectangle<float> (3.2f, tile.getHeight() - 30.0f).withCentre ({ tile.getCentreX(), tile.getCentreY() + 4.5f });
         g.setColour (t.silkWell);
         g.fillRoundedRectangle (slot.expanded (0.4f), 2.0f);

@@ -576,6 +576,34 @@ namespace paint
         g.setFont (fonts::caption (height));
         g.drawText (fonts::captionText (s), r, j, false);
     }
+
+    bool onPixelGrid (juce::Graphics& g, const juce::Component& c, juce::Rectangle<float> area)
+    {
+        // the window's own pixels per unit of its coordinates, and where the area's corners lie in those
+        const auto* top = c.getTopLevelComponent();
+        const auto a = top->getLocalPoint (&c, area.getTopLeft()), b = top->getLocalPoint (&c, area.getBottomRight());
+        const float perUnit = top->getLocalPoint (&c, area.getTopLeft().translated (100.0f, 0.0f)).getDistanceFrom (a) / 100.0f;
+        if (perUnit <= 0.0f) return false;
+        const float pixels = g.getInternalContext().getPhysicalPixelScaleFactor() / perUnit;
+        auto whole = [pixels] (float v) { return std::abs (v * pixels - std::round (v * pixels)) < 0.01f; };
+        return whole (a.x) && whole (a.y) && whole (b.x) && whole (b.y);
+    }
+
+    void fillPathWithImage (juce::Graphics& g, const juce::Path& path, const juce::Image& image, const juce::AffineTransform& placed, float opacity)
+    {
+       #if JUCE_MAC
+        // as an image fill it would be drawn as an endless pattern of tiles, which the system prepares anew in every frame
+        const juce::Graphics::ScopedSaveState state (g);
+        if (! g.reduceClipRegion (path)) return;
+        g.setOpacity (opacity);
+        g.drawImageTransformed (image, placed);
+       #else
+        juce::FillType fill (image, placed);
+        fill.setOpacity (opacity);
+        g.setFillType (fill);
+        g.fillPath (path);
+       #endif
+    }
 }
 
 //==============================================================================

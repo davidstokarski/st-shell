@@ -40,7 +40,7 @@
 - Static parts cached (`setBufferedToImage`), backdrop cached.
 - Heavy work (blur images, path building for static things) cached and invalidated on change.
 - Playing must cost little more than not playing, and silence nothing. Measure it: `testing/st_load.h` (`st::LoadTest`, test
-  tools only) opens the real editor in a real window, plays, and prints the processor time of the whole program, the message
+  tools only; `st::runLoadTool (processor, args)` is a ready-made `--load` mode for a test program) opens the real editor in a real window, plays, and prints the processor time of the whole program, the message
   thread and the audio thread (ST EQ: `StEqPluginTests --load`, parts with `--only open,selected`, `--playing` without the
   silent runs). About as many frames per second as the display has while playing, 1 or 2 with silence. More frames than the
   display has: something repaints from a timer of its own (see `FrameClock` in COMPONENTS.md).
@@ -51,9 +51,15 @@
 - What a frame costs on a Mac: a window that draws any line or shape in a frame costs a fixed amount (about 5 % of a core at
   120 frames), the next shapes little, a stored picture that stays the same next to nothing, a picture made anew for each frame
   as much as everything else together. So keep what stands still as a picture, draw what moves directly, and make the
-  picture only once the thing has stood still for a frame.
+  picture only once the thing has stood still for a frame (`st::StillPicture` does both).
+- Three things that cost far more on a Mac than they look: filling a path with an image (`st::paint::fillPathWithImage` instead),
+  repainting a tiny spot (12 x 12 around a moving dot cost two to three times as much as the whole 80 x 75 tile it sits in),
+  and scaling a large picture in every frame (keep a copy in the size it is shown in).
+- A picture that has to be worked out pixel by pixel (ST Sat's spectrum in band colours): only the columns and rows that hold
+  something, column by column so the processor does four at once, in tiles that skip the empty and the even parts
+  (`Source/ui/SpectrumRaster.cpp` there, with a plain version to compare with in its `tests/PictureTests.cpp`).
 - A kept picture needs a test that it is never out of date: ST EQ's `testStoredPictures` compares it with a fresh drawing after
-  every kind of change.
+  every kind of change, ST Sat's `runPictureTests` too.
 
 ## Interaction
 - Every control: drag, shift-drag, double-click entry, cmd-click reset (`testing/st_gestures.h` runs both on the whole editor), wheel, right-click menu (native), undo/redo.

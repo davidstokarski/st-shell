@@ -23,6 +23,9 @@ public:
     /** Draws the blurred content in place of behind.paint() (same coordinates), e.g. without handles or labels. */
     void setBehindPainter (std::function<void (juce::Graphics&)> fn) { paintBehind = std::move (fn); repaint(); }
 
+    /** The backdrop (not `behind`) always looks the same: it is painted once for a place of the pane and kept. */
+    void setBackdropStandsStill (bool b) { backdropStill = b; backdrop = {}; repaint(); }
+
     /** Places the glass itself (parent coordinates). */
     void setGlassBounds (juce::Rectangle<int> r) { setBounds (r.expanded (margin)); }
     juce::Rectangle<int> getGlassBounds() const { return getBounds().reduced (margin); }
@@ -42,7 +45,10 @@ private:
     juce::Component::SafePointer<juce::Component> behind;
     std::function<void (juce::Graphics&, juce::Rectangle<int>)> paintBackdrop;
     std::function<void (juce::Graphics&)> paintBehind;
-    juce::Image image;
+    juce::Image image, backdrop;
+    juce::Rectangle<int> backdropArea;
+    float backdropScale = 0.0f;
+    bool backdropStill = false;
     Sheet sheet;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FrostPane)

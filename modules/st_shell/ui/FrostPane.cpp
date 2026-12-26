@@ -34,38 +34,70 @@ void FrostPane::paint (juce::Graphics& g)
     const auto glass = getLocalBounds().reduced (margin);
     if (behind == nullptr || glass.getWidth() < 8 || glass.getHeight() < 8 || ! g.clipRegionIntersects (glass)) return;
 
+    // Only what is being repainted, with as much around it as the blur and the scaling reach (a control on the pane that
+    // moves repaints its own few pixels, not all of the glass), but never more than the glass itself needs.
+    constexpr int down = 4, spill = 12, reach = 28;
+    const auto wanted = g.getClipBounds().expanded (reach - spill), visible = wanted.getIntersection (glass);
+
     // The area in the coordinates of `behind`, on a fixed grid of 4 so the blur does not shimmer while we move.
-    constexpr int down = 4, spill = 12;
-    const auto here = behind->getLocalArea (this, glass);
-    const int x0 = (here.getX() - spill) & ~(down - 1), y0 = (here.getY() - spill) & ~(down - 1);
-    const int w = (here.getRight() + spill - x0 + down - 1) / down, h = (here.getBottom() + spill - y0 + down - 1) / down;
-    const juce::Rectangle<int> area (x0, y0, w * down, h * down);
+    auto onGrid = [] (juce::Rectangle<int> r)
+    {
+        const int x = (r.getX() - spill) & ~(down - 1), y = (r.getY() - spill) & ~(down - 1);
+        return juce::Rectangle<int> (x, y, ((r.getRight() + spill - x + down - 1) / down) * down, ((r.getBottom() + spill - y + down - 1) / down) * down);
+    };
+    const auto here = behind->getLocalArea (this, visible);
+    const auto area = onGrid (here);
+    const int x0 = area.getX(), y0 = area.getY(), w = area.getWidth() / down, h = area.getHeight() / down;
+    const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+    auto draw = [&] (juce::Image& to, juce::Rectangle<int> r, auto&& paintIt)
+    {
+        ScaledDownContext context (to, scale);
+        juce::Graphics ig (context);
+        ig.addTransform (juce::AffineTransform::translation ((float) -r.getX(), (float) -r.getY()).scaled (1.0f / (float) down));
+        ig.reduceClipRegion (r);
+        paintIt (ig, r);
+    };
 
     if (image.getWidth() != w || image.getHeight() != h)
         image = juce::Image (juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
     else
         image.clear (image.getBounds());
+    if (paintBackdrop && backdropStill)
     {
-        ScaledDownContext context (image, g.getInternalContext().getPhysicalPixelScaleFactor());
-        juce::Graphics ig (context);
-        ig.addTransform (juce::AffineTransform::translation ((float) -x0, (float) -y0).scaled (1.0f / (float) down));
-        ig.reduceClipRegion (area);
-        if (paintBackdrop)
+        const auto all = onGrid (behind->getLocalArea (this, glass));
+        if (backdrop.isNull() || all != backdropArea || std::abs (scale - backdropScale) > 0.001f)
+        {
+            backdropArea = all;
+            backdropScale = scale;
+            backdrop = juce::Image (juce::Image::ARGB, all.getWidth() / down, all.getHeight() / down, true, juce::SoftwareImageType());
+            draw (backdrop, all, paintBackdrop);
+        }
+        const juce::Image::BitmapData from (backdrop, juce::Image::BitmapData::readOnly);
+        juce::Image::BitmapData to (image, juce::Image::BitmapData::writeOnly);
+        const int dx = (x0 - all.getX()) / down, dy = (y0 - all.getY()) / down;
+        for (int y = 0; y < h; ++y) std::memcpy (to.getLinePointer (y), from.getPixelPointer (dx, dy + y), (size_t) (w * to.pixelStride));
+    }
+    draw (image, area, [this] (juce::Graphics& ig, juce::Rectangle<int> r)
+    {
+        if (paintBackdrop && ! backdropStill)
         {
             juce::Graphics::ScopedSaveState s (ig);
-            paintBackdrop (ig, area);
+            paintBackdrop (ig, r);
         }
         if (paintBehind) paintBehind (ig);
         else behind->paint (ig);
-    }
+    });
     trails_detail::boxBlur (image, 1, 2);
 
     juce::Path outline;
     outline.addRoundedRectangle (glass.toFloat(), sheet.radius);
     g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
-    g.setFillType (juce::FillType (image, juce::AffineTransform::scale ((float) down)
-                                              .translated ((float) (glass.getX() + x0 - here.getX()), (float) (glass.getY() + y0 - here.getY()))));
-    g.fillPath (outline);
+    const auto placed = juce::AffineTransform::scale ((float) down)
+                            .translated ((float) (visible.getX() + x0 - here.getX()), (float) (visible.getY() + y0 - here.getY()));
+    if (visible == glass) { paint::fillPathWithImage (g, outline, image, placed); return; }
+    // (not to `visible`: an edge of the glass between two pixels would be cut off twice, and come out too faint)
+    const juce::Graphics::ScopedSaveState state (g);
+    if (g.reduceClipRegion (wanted)) paint::fillPathWithImage (g, outline, image, placed);
 }
 
 void FrostPane::Sheet::paint (juce::Graphics& g)

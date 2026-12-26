@@ -1180,7 +1180,6 @@ void testMultiView()
     settle();
     check (mv->getOpenCard() == 0 && mv->getNumModules() == (int) all.size(), "a plug-in that is removed takes its open card along");
 }
-} // namespace
 
 /** The blur against the plain sum, pixel by pixel. */
 void testBlur()
@@ -1222,6 +1221,179 @@ void testBlur()
     }
 }
 
+/** The most a colour value of two pictures differs inside `area` (pixels). */
+int mostApart (const juce::Image& one, const juce::Image& two, juce::Rectangle<int> area)
+{
+    const juce::Image::BitmapData a (one, juce::Image::BitmapData::readOnly), b (two, juce::Image::BitmapData::readOnly);
+    int most = 0;
+    area = area.getIntersection (one.getBounds());
+    for (int y = area.getY(); y < area.getBottom(); ++y)
+        for (int x = area.getX(); x < area.getRight(); ++x)
+            for (int c = 0; c < 4; ++c) most = juce::jmax (most, std::abs ((int) a.getPixelPointer (x, y)[c] - (int) b.getPixelPointer (x, y)[c]));
+    return most;
+}
+
+/** `c` as a window with this many pixels per unit shows it; with a clip, only that part is painted. */
+juce::Image shown (juce::Component& c, float scale, juce::Rectangle<int> clip = {})
+{
+    juce::Image image (juce::Image::ARGB, juce::roundToInt ((float) c.getWidth() * scale), juce::roundToInt ((float) c.getHeight() * scale), true);
+    juce::Graphics g (image);
+    g.addTransform (juce::AffineTransform::scale (scale));
+    if (! clip.isEmpty()) g.reduceClipRegion (clip);
+    c.paintEntireComponent (g, true);
+    return image;
+}
+
+struct Stripes : juce::Component
+{
+    void paint (juce::Graphics& g) override
+    {
+        for (int i = 0; i < 40; ++i)
+        {
+            g.setColour (juce::Colour::fromHSV ((float) (i * 7 % 40) / 40.0f, 0.8f, 0.9f, 0.8f));
+            g.fillRect ((float) i * 11.0f, (float) (i % 5) * 13.0f, 7.0f, 260.0f);
+        }
+    }
+};
+
+/** Glass repainted in part is the same glass, and so is glass with a kept backdrop. */
+void testGlass()
+{
+    std::cout << "Glass" << std::endl;
+    juce::Component window;
+    window.setSize (420, 300);
+    Stripes behind;
+    window.addAndMakeVisible (behind);
+    behind.setBounds (3, 5, 410, 290);
+    int backdrops = 0;
+    st::FrostPane pane (behind, [&] (juce::Graphics& g, juce::Rectangle<int> area)
+    {
+        ++backdrops;
+        g.setGradientFill (juce::ColourGradient (juce::Colours::darkblue, 0.0f, 0.0f, juce::Colours::darkred, 400.0f, 290.0f, false));
+        g.fillRect (area);
+    });
+    window.addAndMakeVisible (pane);
+    for (const auto glass : { juce::Rectangle<int> (60, 70, 290, 150), { 61, 73, 203, 111 } })
+    {
+        pane.setGlassBounds (glass);
+        for (const float scale : { 1.0f, 1.5f, 2.0f })
+        {
+            pane.setBackdropStandsStill (false);
+            const auto whole = shown (window, scale);
+            const auto what = " at scale " + juce::String (scale) + ", glass " + glass.toString();
+            for (const bool still : { false, true })
+            {
+                pane.setBackdropStandsStill (still);
+                backdrops = 0;
+                const int all = mostApart (whole, shown (window, scale), whole.getBounds());
+                check (all <= 1, juce::String (still ? "kept backdrop" : "the same twice") + what + ": " + juce::String (all) + " apart");
+                for (const auto clip : { juce::Rectangle<int> (100, 100, 12, 12), { 55, 60, 60, 40 }, { 200, 150, 150, 90 }, { 90, 71, 1, 140 }, { 250, 80, 40, 30 } })
+                {
+                    const auto p = clip.toFloat() * scale;   // (the pixels that lie in it with all of their area)
+                    const auto pixels = juce::Rectangle<float>::leftTopRightBottom (std::ceil (p.getX()), std::ceil (p.getY()), std::floor (p.getRight()), std::floor (p.getBottom())).toNearestInt();
+                    const int part = mostApart (whole, shown (window, scale, clip), pixels);
+                    check (part <= 3, "part " + clip.toString() + (still ? ", kept backdrop" : "") + what + ": " + juce::String (part) + " apart");
+                }
+                check (still ? backdrops == 1 : backdrops > 4, "backdrop painted " + juce::String (backdrops) + " times" + what);
+            }
+        }
+    }
+}
+
+/** An image inside a path: the same as filling the path with it. */
+void testImageInPath()
+{
+    std::cout << "Image in a path" << std::endl;
+    Stripes stripes;
+    stripes.setSize (120, 80);
+    const auto image = shown (stripes, 1.0f);
+    juce::Path path;
+    path.addRoundedRectangle (30.0f, 20.0f, 160.0f, 110.0f, 18.0f);
+    const auto placed = juce::AffineTransform::scale (2.0f).translated (0.0f, -10.0f);
+    for (const float opacity : { 1.0f, 0.4f })
+    {
+        juce::Image a (juce::Image::ARGB, 240, 160, true), b (juce::Image::ARGB, 240, 160, true);
+        {
+            juce::Graphics g (a);
+            st::paint::fillPathWithImage (g, path, image, placed, opacity);
+            g.setColour (juce::Colours::white);
+            g.fillRect (0, 0, 10, 10);   // nothing of it stays behind: not the clip, not the opacity
+        }
+        {
+            juce::Graphics g (b);
+            juce::FillType fill (image, placed);
+            fill.setOpacity (opacity);
+            g.setFillType (fill);
+            g.fillPath (path);
+            g.setColour (juce::Colours::white);
+            g.fillRect (0, 0, 10, 10);
+        }
+        const int inside = mostApart (a, b, { 40, 30, 140, 90 }), corner = mostApart (a, b, { 0, 0, 20, 18 });
+        check (inside <= 3 && corner == 0, "opacity " + juce::String (opacity) + ": " + juce::String (inside) + " apart inside, " + juce::String (corner) + " outside");
+    }
+}
+
+/** A picture of what stands still looks like painting it, wherever it is; it is painted again exactly when its state changes. */
+void testStillPicture()
+{
+    std::cout << "Still picture" << std::endl;
+    struct Tile : juce::Component
+    {
+        int value = 0, painted = 0;
+        bool keep = true, onGrid = false;
+        st::StillPicture<int> still;
+        void content (juce::Graphics& g)
+        {
+            ++painted;
+            g.setColour (juce::Colours::orange.withAlpha (0.6f));
+            g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (3.3f), 9.0f);
+            g.setColour (juce::Colours::white);
+            g.setFont (st::fonts::medium (13.0f));
+            g.drawText ("Tile " + juce::String (value), getLocalBounds(), juce::Justification::centred);
+        }
+        void paint (juce::Graphics& g) override
+        {
+            onGrid = st::paint::onPixelGrid (g, *this, getLocalBounds().toFloat());
+            if (keep) still.draw (g, *this, getLocalBounds(), value, [this] (juce::Graphics& p) { content (p); });
+            else content (g);
+        }
+    };
+    juce::Component window, inner;
+    window.setSize (300, 200);
+    window.addAndMakeVisible (inner);
+    inner.setBounds (0, 0, 300, 200);
+    Tile tile;
+    inner.addAndMakeVisible (tile);
+    for (const float zoom : { 1.0f, 0.75f, 1.3f })
+        for (const float scale : { 1.0f, 1.5f, 2.0f })
+            for (const auto place : { juce::Rectangle<int> (20, 20, 96, 60), { 33, 27, 91, 57 } })
+            {
+                inner.setTransform (juce::AffineTransform::scale (zoom));
+                tile.setBounds (place);
+                const auto what = " at zoom " + juce::String (zoom) + ", scale " + juce::String (scale) + ", " + place.toString();
+                tile.keep = false;
+                const auto plain = shown (window, scale);
+                auto whole = [&] (int v) { const float p = (float) v * zoom * scale; return std::abs (p - std::round (p)) < 0.01f; };
+                check (tile.onGrid == (whole (place.getX()) && whole (place.getY()) && whole (place.getRight()) && whole (place.getBottom())), "on whole pixels or not" + what);
+                tile.keep = true;
+                tile.painted = 0;
+                std::array<int, 4> apart {};
+                for (auto& a : apart) a = mostApart (plain, shown (window, scale), plain.getBounds());
+                check (tile.painted == 2, "painted directly, then for the picture, then no more: " + juce::String (tile.painted) + what);
+                check (apart[0] == 0 && apart[1] <= 6 && apart[1] == apart[3], "looks the same: " + juce::String (apart[0]) + ", " + juce::String (apart[1]) + ", " + juce::String (apart[3]) + " apart" + what);
+                ++tile.value;
+                tile.painted = 0;
+                shown (window, scale);
+                check (tile.painted == 1, "a change is painted at once" + what);
+                tile.keep = false;
+                const auto changed = shown (window, scale);
+                tile.keep = true;
+                const int after = mostApart (changed, shown (window, scale), changed.getBounds());
+                check (after <= 6, "the new picture is the new state: " + juce::String (after) + " apart" + what);
+                tile.still.clear();
+            }
+}
+
 /** A clock slower than the display fires as often as asked, with the whole time between two calls. */
 void testClock()
 {
@@ -1237,6 +1409,8 @@ void testClock()
     check (std::abs (slowTime - fullTime) < 0.15, "both saw the same time go by: " + juce::String (slowTime, 3) + " / " + juce::String (fullTime, 3));
 }
 
+} // namespace
+
 int main (int argc, char** argv)
 {
     std::setvbuf (stdout, nullptr, _IONBF, 0);     // a crash still shows how far it got
@@ -1250,7 +1424,8 @@ int main (int argc, char** argv)
     {
         juce::ScopedJuceInitialiser_GUI juceInit;
         const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "arrival", testArrival }, { "restore", testRestoring }, { "undo", testUndo }, { "prompt", testPrompt },
-                                                            { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased }, { "multiview", testMultiView }, { "blur", testBlur }, { "clock", testClock } };
+                                                            { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased }, { "multiview", testMultiView }, { "blur", testBlur }, { "clock", testClock },
+                                                            { "glass", testGlass }, { "imageinpath", testImageInPath }, { "still", testStillPicture } };
         for (const auto& [name, test] : parts)
             if (only.isEmpty() || only.contains (name)) test();
     }

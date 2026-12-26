@@ -59,6 +59,13 @@ namespace paint
     /** Slim dark fader cap with a light dash. */
     void silkCap (juce::Graphics&, juce::Rectangle<float>, bool hover);
 
+    /** True if every edge of `area` (coordinates of `c`, which is being painted with `g`) falls on a whole pixel of the window:
+        a picture of just that many pixels can then be put together from pieces without a seam between them. */
+    bool onPixelGrid (juce::Graphics& g, const juce::Component& c, juce::Rectangle<float> area);
+    /** Draws an image inside a path, e.g. a blurred background inside a pane's outline. The image has to cover the path: it is
+        not repeated. (Graphics::fillPath with an image fill looks the same but costs several times as much on macOS.) */
+    void fillPathWithImage (juce::Graphics&, const juce::Path&, const juce::Image&, const juce::AffineTransform& placed, float opacity = 1.0f);
+
     /** Draw text with ST caption style (uppercase, tracked; as written in the silk style). */
     void caption (juce::Graphics&, const juce::String&, juce::Rectangle<float>, juce::Colour, juce::Justification = juce::Justification::centred, float height = 10.5f);
 }
