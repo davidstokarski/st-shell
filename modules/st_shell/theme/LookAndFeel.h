@@ -62,6 +62,15 @@ namespace paint
     /** True if every edge of `area` (coordinates of `c`, which is being painted with `g`) falls on a whole pixel of the window:
         a picture of just that many pixels can then be put together from pieces without a seam between them. */
     bool onPixelGrid (juce::Graphics& g, const juce::Component& c, juce::Rectangle<float> area);
+    /** Add this to the place (in the window's pixels) of an image that is to be copied pixel by pixel. JUCE's own renderer (Linux)
+        copies one that starts on a pixel or a hair after it, but blends all of it with its neighbours if a rounding error puts it
+        a hair before. Nothing on the Mac. */
+   #if JUCE_MAC
+    inline constexpr float pastThePixel = 0.0f;
+   #else
+    inline constexpr float pastThePixel = 0.5f / 256.0f;
+   #endif
+
     /** Draws an image inside a path, e.g. a blurred background inside a pane's outline. The image has to cover the path: it is
         not repeated. (Graphics::fillPath with an image fill looks the same but costs several times as much on macOS.) */
     void fillPathWithImage (juce::Graphics&, const juce::Path&, const juce::Image&, const juce::AffineTransform& placed, float opacity = 1.0f);

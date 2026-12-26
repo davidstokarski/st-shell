@@ -37,7 +37,13 @@ public:
             keptArea = area;
             keptScale = scale;
             keptOffset = offset;
-            paint (g);
+            if (betweenSteps > 0.0f && std::abs (scale - 1.0f) > 0.001f)
+            {
+                const juce::Graphics::ScopedSaveState state (g);
+                g.addTransform (juce::AffineTransform::translation (betweenSteps / scale, betweenSteps / scale));
+                paint (g);
+            }
+            else paint (g);
             return;
         }
         if (area.isEmpty()) return;
@@ -46,17 +52,27 @@ public:
             image = juce::Image (juce::Image::ARGB, (int) std::ceil ((float) area.getWidth() * scale + offset.x),
                                  (int) std::ceil ((float) area.getHeight() * scale + offset.y), true);
             juce::Graphics p (image);
-            p.addTransform (juce::AffineTransform::translation (-corner.x, -corner.y).scaled (scale).translated (offset));
+            const float past = std::abs (scale - 1.0f) > 0.001f ? betweenSteps : 0.0f;
+            p.addTransform (juce::AffineTransform::translation (-corner.x, -corner.y).scaled (scale).translated (offset.x + past, offset.y + past));
             paint (p);
         }
         g.setOpacity (1.0f);
-        g.drawImageTransformed (image, juce::AffineTransform::translation (-offset.x, -offset.y).scaled (1.0f / scale).translated (corner));
+        g.drawImageTransformed (image, juce::AffineTransform::translation (paint::pastThePixel - offset.x, paint::pastThePixel - offset.y).scaled (1.0f / scale).translated (corner));
     }
 
     /** Forgets the picture (a component that is hidden for long need not hold it). */
     void clear() { image = {}; known.reset(); }
 
 private:
+    /** Off the Mac shapes and lines of text are placed in steps of 1/256 of a pixel, texts on whole rows even. What lies exactly
+        between two of them (a text centred on half a pixel) would go to one side here and to the other in the picture, whose
+        coordinates are smaller: both are moved by the same hair, away from the steps. */
+   #if JUCE_MAC
+    static constexpr float betweenSteps = 0.0f;
+   #else
+    static constexpr float betweenSteps = 1.5f / 256.0f;
+   #endif
+
     juce::Image image;
     std::optional<State> known;
     juce::Rectangle<int> keptArea;

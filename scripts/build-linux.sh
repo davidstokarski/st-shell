@@ -214,7 +214,8 @@ symbols="$(nm -D --defined-only "$SO" | awk '{ print $3 }' | sort | tr '\n' ' ')
 [[ "$symbols" == "GetPluginFactory ModuleEntry ModuleExit " ]]; note $? "the VST3 exports only its entry points"
 [[ "$symbols" == "GetPluginFactory ModuleEntry ModuleExit " ]] || echo "exports: ${symbols:0:2000}"
 
-# ---- The plug-in's own tests
+# ---- The plug-in's own tests (where kept pictures and new ones differ: testing/st_pictures.h)
+export ST_TEST_PICTURES="$RESULTS/differences"
 startScreen
 for t in ${TESTS[@]+"${TESTS[@]}"}; do
     if [[ "$t" == StSatDspTests ]]; then run "$t" 25 "$(artefact "$t")" --test

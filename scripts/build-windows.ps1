@@ -117,7 +117,8 @@ else {
     Write-Host "Depends on: $($deps -join ', ')"
     Note (-not ($deps -match '(?i)^(vcruntime|msvcp|concrt)')) "no Visual C++ runtime needed"
 
-    # ---- The plug-in's own tests
+    # ---- The plug-in's own tests (where kept pictures and new ones differ: testing/st_pictures.h)
+    $env:ST_TEST_PICTURES = Join-Path $results "differences"
     foreach ($t in $Tests) {
         $arguments = if ($t -eq "StSatDspTests") { @("--test") } else { @() }
         $null = Run $t (Artefact $build $t) $arguments 25
