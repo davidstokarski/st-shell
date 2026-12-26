@@ -1600,7 +1600,7 @@ static void testAnalog()
 
 //==============================================================================
 /** Typed values, as a host's own text entry gives them to the parsers. */
-void testParsers()
+static void testParsers()
 {
     std::printf ("\n[Parsers] typed values\n");
     using namespace st::params;
@@ -1626,26 +1626,188 @@ void testParsers()
     all ("ratio", of (ratioAttributes()), { { "2,5:1", 2.5f }, { "2,5", 2.5f }, { "4.5:1", 4.5f }, { "8", 8.0f }, { "inf", 100.0f } });
 }
 
-int main()
+/** The spectrum analyser against the plain way to write it down, with a level in dB for every bin. */
+struct PlainSpectrum
+{
+    PlainSpectrum (st::SpectrumAnalyzerOptions options, double rate, const std::vector<float>& frequencies)
+        : o (options), sr (rate), freqs (frequencies), fft (o.fftOrder), size (1 << o.fftOrder), window ((size_t) size), levels (freqs.size(), o.floorDb)
+    {
+        juce::dsp::WindowingFunction<float>::fillWindowingTables (window.data(), (size_t) size, juce::dsp::WindowingFunction<float>::blackmanHarris, false);
+    }
+
+    /** `newest`: the newest `size` samples. */
+    void update (const float* newest, double seconds)
+    {
+        std::vector<float> data ((size_t) size * 2, 0.0f);
+        for (int i = 0; i < size; ++i) data[(size_t) i] = newest[i] * window[(size_t) i];
+        fft.performFrequencyOnlyForwardTransform (data.data(), true);
+        const int bins = size / 2 + 1, n = (int) freqs.size();
+        std::vector<float> db ((size_t) bins), targets ((size_t) n);
+        for (int b = 0; b < bins; ++b)
+            db[(size_t) b] = juce::Decibels::gainToDecibels (data[(size_t) b] * 2.0f / ((float) size * 0.35875f), o.floorDb);
+        const float binHz = (float) (sr / size);
+        for (int i = 0; i < n; ++i)
+        {
+            const float f = freqs[(size_t) i];
+            const float lo = (i > 0 ? std::sqrt (f * freqs[(size_t) i - 1]) : f) / binHz, hi = (i < n - 1 ? std::sqrt (f * freqs[(size_t) i + 1]) : f) / binHz;
+            float v;
+            if (hi - lo < 1.0f)
+            {
+                const float pos = juce::jlimit (0.0f, (float) (bins - 2), f / binHz);
+                const int b = (int) pos;
+                v = db[(size_t) b] + (db[(size_t) b + 1] - db[(size_t) b]) * (pos - (float) b);
+            }
+            else
+            {
+                const int b0 = juce::jlimit (0, bins - 1, (int) std::ceil (lo)), b1 = juce::jlimit (b0, bins - 1, (int) std::floor (hi));
+                double power = 0.0;
+                for (int b = b0; b <= b1; ++b) power += std::pow (10.0, db[(size_t) b] * 0.1);
+                v = (float) (10.0 * std::log10 (juce::jmax (1.0e-14, power / (b1 - b0 + 1))));
+            }
+            if (f > sr * 0.5) v = o.floorDb;
+            targets[(size_t) i] = v + o.slopeDbPerOct * std::log2 (f / 1000.0f);
+        }
+        for (int pass = 0; pass < o.smoothingPasses; ++pass)
+        {
+            float before = targets[0];
+            for (int i = 1; i < n - 1; ++i)
+            {
+                const float now = targets[(size_t) i];
+                targets[(size_t) i] = 0.25f * before + 0.5f * now + 0.25f * targets[(size_t) i + 1];
+                before = now;
+            }
+        }
+        const float fall = (float) (o.releaseDbPerSec * seconds);
+        const float rise = 1.0f - std::pow (1.0f - o.attack, (float) juce::jmax (0.25, seconds * 60.0));
+        for (int i = 0; i < n; ++i)
+        {
+            auto& l = levels[(size_t) i];
+            l = targets[(size_t) i] > l ? l + (targets[(size_t) i] - l) * rise : juce::jmax (targets[(size_t) i], l - fall);
+        }
+    }
+
+    st::SpectrumAnalyzerOptions o;
+    double sr;
+    std::vector<float> freqs;
+    juce::dsp::FFT fft;
+    int size;
+    std::vector<float> window, levels;
+};
+
+static void testSpectrumAnalyzer()
+{
+    std::printf ("Spectrum analyser\n");
+
+    for (int order : { 11, 12, 13, 14 })
+        for (double sr : { 44100.0, 96000.0 })
+            for (bool tap : { false, true })
+            {
+                st::AnalyzerSource source;
+                source.prepare (sr);
+                st::SpectrumAnalyzerOptions o;
+                o.fftOrder = order;
+                o.nonConsuming = tap;
+                st::SpectrumAnalyzer analyzer (source, o);
+                std::vector<float> freqs;
+                for (int i = 0; i < analyzer.getNumPoints(); ++i) freqs.push_back (analyzer.getFrequencyForPoint (i));
+                PlainSpectrum plain (o, sr, freqs);
+
+                // noise and tones, a very quiet stretch, silence, and music again
+                const int frames = 90, size = 1 << order;
+                std::vector<float> all ((size_t) size, 0.0f);
+                std::mt19937 rng (7);
+                std::uniform_real_distribution<float> any (-1.0f, 1.0f);
+                double e = 0.0, t = 0.0;
+                for (int frame = 0; frame < frames; ++frame)
+                {
+                    const int n = 700 + (frame * 137) % 900;
+                    const float gain = frame < 30 ? 0.3f : (frame < 45 ? 1.0e-5f : (frame < 70 ? 0.0f : 0.5f));
+                    std::vector<float> block ((size_t) n);
+                    for (auto& x : block)
+                    {
+                        x = gain * (0.2f * any (rng) + 0.5f * (float) std::sin (t * 60.0) + 0.2f * (float) std::sin (t * 9000.0));
+                        t += 1.0 / sr * juce::MathConstants<double>::twoPi;
+                    }
+                    const float* channel[] = { block.data() };
+                    source.push (channel, 1, n);
+                    all.insert (all.end(), block.begin(), block.end());
+                    analyzer.update (1.0 / 60.0);
+                    plain.update (all.data() + all.size() - (size_t) size, 1.0 / 60.0);
+                    for (size_t i = 0; i < freqs.size(); ++i) e = std::max (e, (double) std::abs (plain.levels[i] - analyzer.getLevelsDb()[i]));
+                }
+                check (e < 0.02, fmt ("levels as written down plainly (order %d, %.0f Hz, error %.4f dB)", order, sr, e));
+            }
+
+    // Says "nothing to draw" with silence, with a steady picture and with what lies below the display.
+    st::AnalyzerSource source;
+    source.prepare (48000.0);
+    st::SpectrumAnalyzerOptions o;
+    st::SpectrumAnalyzer analyzer (source, o);
+    std::vector<float> block (800, 0.0f);
+    std::mt19937 rng (3);
+    std::uniform_real_distribution<float> any (-1.0f, 1.0f);
+    auto frame = [&] (float gain)
+    {
+        for (auto& x : block) x = gain * any (rng);
+        const float* channel[] = { block.data() };
+        source.push (channel, 1, (int) block.size());
+        return analyzer.update (1.0 / 60.0);
+    };
+    int drawn = 0;
+    for (int i = 0; i < 60; ++i) drawn += frame (0.1f) ? 1 : 0;
+    check (drawn == 60, fmt ("noise is drawn in every frame (%d of 60)", drawn));
+    for (int i = 0; i < 600; ++i) frame (0.0f);
+    drawn = 0;
+    for (int i = 0; i < 60; ++i) drawn += frame (0.0f) ? 1 : 0;
+    check (drawn == 0, fmt ("silence is not drawn again and again (%d of 60)", drawn));
+    check (frame (0.1f), "sound after silence is drawn at once");
+    analyzer.setLowestShownDb (-60.0f);
+    for (int i = 0; i < 600; ++i) frame (1.0e-5f);
+    drawn = 0;
+    for (int i = 0; i < 60; ++i) drawn += frame (1.0e-5f) ? 1 : 0;
+    check (drawn == 0, fmt ("noise below the display is not drawn (%d of 60)", drawn));
+    drawn = 0;
+    for (int i = 0; i < 60; ++i) drawn += frame (0.5f) ? 1 : 0;   // (the window lets the first few frames in slowly)
+    check (drawn > 50, fmt ("sound above the bottom of the display is (%d of 60)", drawn));
+}
+
+/** Without arguments all of it; with names (see below) only those parts, so that several runs can share the work. */
+int main (int argc, char** argv)
 {
     const auto t0 = std::chrono::steady_clock::now();
     juce::ScopedNoDenormals noDenormals;
 
-    testFiltersAndUtils();
-    testCrossoverImpulse();
-    testCrossoverSweep();
-    testCompressor();
-    testOversampler();
-    testEqDesign();
-    testEqStability();
-    testEqNearNyquist();
-    testCutsNeat();
-    testConvolver();
-    testStft();
-    testFastForms();
-    testAnalog();
-    testParsers();
-    benchmark();
+    struct Part { const char* name; void (*run)(); };
+    const Part parts[] = {
+        { "filtersAndUtils", testFiltersAndUtils },
+        { "crossoverImpulse", testCrossoverImpulse },
+        { "crossoverSweep", testCrossoverSweep },
+        { "compressor", testCompressor },
+        { "oversampler", testOversampler },
+        { "eqDesign", testEqDesign },
+        { "eqStability", testEqStability },
+        { "eqNearNyquist", testEqNearNyquist },
+        { "cutsNeat", testCutsNeat },
+        { "convolver", testConvolver },
+        { "stft", testStft },
+        { "fastForms", testFastForms },
+        { "analog", testAnalog },
+        { "spectrumAnalyzer", testSpectrumAnalyzer },
+        { "parsers", testParsers },
+        { "benchmark", benchmark }
+    };
+    const std::vector<std::string> wanted (argv + 1, argv + argc);
+    for (const auto& name : wanted)
+        if (std::none_of (std::begin (parts), std::end (parts), [&] (const Part& p) { return name == p.name; }))
+        {
+            std::printf ("no part \"%s\"; there are:", name.c_str());
+            for (const auto& p : parts) std::printf (" %s", p.name);
+            std::printf ("\n");
+            return 2;
+        }
+    for (const auto& p : parts)
+        if (wanted.empty() || std::find (wanted.begin(), wanted.end(), p.name) != wanted.end())
+            p.run();
 
     const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
     std::printf ("\n%d checks, %d failures (%.1f s)\n", gChecks, gFailures, secs);

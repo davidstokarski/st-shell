@@ -201,16 +201,15 @@ void AnalyzerSource::push (const float* const* channels, int numChannels, int nu
 void AnalyzerSource::readLatest (float* dest, int n) const noexcept
 {
     n = juce::jlimit (0, historySize, n);
-    const uint32_t w = historyWrite.load (std::memory_order_acquire);
-    for (int i = 0; i < n; ++i)
-        dest[i] = history[(size_t) ((w - (uint32_t) n + (uint32_t) i) & (uint32_t) (historySize - 1))];
+    readFrom (historyWrite.load (std::memory_order_acquire) - (uint32_t) n, dest, n);
 }
 
 void AnalyzerSource::readFrom (uint32_t position, float* dest, int n) const noexcept
 {
     n = juce::jlimit (0, historySize, n);
-    for (int i = 0; i < n; ++i)
-        dest[i] = history[(size_t) ((position + (uint32_t) i) & (uint32_t) (historySize - 1))];
+    const int at = (int) (position & (uint32_t) (historySize - 1)), untilEnd = juce::jmin (n, historySize - at);
+    std::memcpy (dest, history.data() + at, (size_t) untilEnd * sizeof (float));
+    std::memcpy (dest + untilEnd, history.data(), (size_t) (n - untilEnd) * sizeof (float));
 }
 
 int AnalyzerSource::pull (float* dest, int max) noexcept
@@ -228,14 +227,21 @@ int AnalyzerSource::pull (float* dest, int max) noexcept
 SpectrumAnalyzer::SpectrumAnalyzer (AnalyzerSource& s, Options o) : source (s), opts (o)
 {
     fftSize = 1 << opts.fftOrder;
-    fft = std::make_unique<juce::dsp::FFT> (opts.fftOrder);
+    fft = std::make_unique<dsp::RealFft> (opts.fftOrder);
     ring.assign ((size_t) fftSize, 0.0f);
+    silentSamples = fftSize;
     window.resize ((size_t) fftSize);
     juce::dsp::WindowingFunction<float>::fillWindowingTables (window.data(), (size_t) fftSize,
                                                              juce::dsp::WindowingFunction<float>::blackmanHarris, false);
-    fftData.assign ((size_t) fftSize * 2, 0.0f);
-    binDb.assign ((size_t) fftSize / 2 + 1, opts.floorDb);
+    // Scaled here, so that a bin's power needs no factor any more: a sine at full scale reads 0 dB
+    // (coherent gain of the window ~0.35875).
+    juce::FloatVectorOperations::multiply (window.data(), fft->forwardScale() * 2.0f / ((float) fftSize * 0.35875f), fftSize);
+    time.assign ((size_t) fftSize, 0.0f);
+    re.assign ((size_t) fftSize / 2, 0.0f);
+    im.assign ((size_t) fftSize / 2, 0.0f);
+    power.assign ((size_t) fftSize / 2 + 1, 0.0f);
     levels.assign ((size_t) opts.numDisplayPoints, opts.floorDb);
+    shown = levels;
     targets.assign ((size_t) opts.numDisplayPoints, opts.floorDb);
     freqs.resize ((size_t) opts.numDisplayPoints);
     scratch.resize (8192);
@@ -250,10 +256,149 @@ SpectrumAnalyzer::SpectrumAnalyzer (AnalyzerSource& s, Options o) : source (s), 
 void SpectrumAnalyzer::clear()
 {
     std::fill (ring.begin(), ring.end(), 0.0f);
+    silentSamples = fftSize;
     std::fill (levels.begin(), levels.end(), opts.floorDb);
 }
 
-void SpectrumAnalyzer::rebuildMapping (double sr) { lastSampleRate = sr; }
+void SpectrumAnalyzer::rebuildMapping (double sr)
+{
+    lastSampleRate = sr;
+    targetsAreSilence = false;
+    const float binHz = (float) (sr / fftSize);
+    const int numBins = fftSize / 2 + 1, n = opts.numDisplayPoints;
+    points.resize ((size_t) n);
+    numSeparateBins = 0;
+
+    for (int i = 0; i < n; ++i)
+    {
+        const float f = freqs[(size_t) i];
+        const float fLo = (i > 0 ? std::sqrt (f * freqs[(size_t) i - 1]) : f);
+        const float fHi = (i < n - 1 ? std::sqrt (f * freqs[(size_t) i + 1]) : f);
+        const float bLo = fLo / binHz, bHi = fHi / binHz;
+
+        auto& p = points[(size_t) i];
+        p.offsetDb = opts.slopeDbPerOct * std::log2 (f / 1000.0f);
+        p.aboveNyquist = f > sr * 0.5;
+
+        if (bHi - bLo < 1.0f)
+        {
+            const float pos = juce::jlimit (0.0f, (float) (numBins - 2), f / binHz);
+            p.first = (int) pos;
+            p.last = p.first - 1;
+            p.fraction = pos - (float) p.first;
+            if (! p.aboveNyquist) numSeparateBins = juce::jmax (numSeparateBins, p.first + 2);
+        }
+        else
+        {
+            p.first = juce::jlimit (0, numBins - 1, (int) std::ceil (bLo));
+            p.last = juce::jlimit (p.first, numBins - 1, (int) std::floor (bHi));
+            p.fraction = 0.0f;
+        }
+    }
+    binDb.assign ((size_t) numSeparateBins, opts.floorDb);
+}
+
+/** Into the ring, a stretch at a time. */
+void SpectrumAnalyzer::feed (const float* samples, int n) noexcept
+{
+    // A block this quiet leaves every bin at the floor, whatever its content (|bin| <= 2 * the largest sample).
+    const float inaudible = 0.5f * std::pow (10.0f, opts.floorDb * 0.05f);
+    const auto range = juce::FloatVectorOperations::findMinAndMax (samples, n);
+    const bool silent = range.getStart() > -inaudible && range.getEnd() < inaudible;
+    silentSamples = silent ? juce::jmin (fftSize, silentSamples + n) : 0;
+
+    for (int done = 0; done < n;)
+    {
+        const int len = juce::jmin (n - done, fftSize - ringPos);
+        std::memcpy (ring.data() + ringPos, samples + done, (size_t) len * sizeof (float));
+        ringPos = (ringPos + len) & (fftSize - 1);
+        done += len;
+    }
+}
+
+/** The transform of what is in the ring, as smoothed dB values of the display points. */
+void SpectrumAnalyzer::readTargets() noexcept
+{
+    const dsp::FastNoDenormals noDenormals;
+    const bool silence = silentSamples >= fftSize;
+    if (silence && targetsAreSilence) return;   // they are the same every time
+    targetsAreSilence = silence;
+
+    const float floorPower = std::pow (10.0f, opts.floorDb * 0.1f);
+    const int numBins = fftSize / 2 + 1;
+
+    if (silence)
+    {
+        std::fill (power.begin(), power.end(), floorPower);
+    }
+    else
+    {
+        using namespace dsp;
+        const int older = fftSize - ringPos;
+        juce::FloatVectorOperations::multiply (time.data(), ring.data() + ringPos, window.data(), older);
+        juce::FloatVectorOperations::multiply (time.data() + older, ring.data(), window.data() + older, ringPos);
+        fft->forwardUnscaled (time.data(), re.data(), im.data());
+
+        const Float4 least = four (floorPower);
+        for (int b = 0; b < fftSize / 2; b += 4)
+        {
+            const Float4 r = load4 (re.data() + b), i = load4 (im.data() + b);
+            store4 (power.data() + b, larger (r * r + i * i, least));   // (in this order: not-a-number ends at the floor)
+        }
+        power[0] = juce::jmax (floorPower, re[0] * re[0]);
+        power[(size_t) numBins - 1] = juce::jmax (floorPower, im[0] * im[0]);
+    }
+
+    auto toDb = [] (float p) { return 10.0f * std::log10 (juce::jlimit (1.0e-14f, 1.0e20f, p)); };
+    for (int b = 0; b < numSeparateBins; ++b)
+        binDb[(size_t) b] = toDb (power[(size_t) b]);
+
+    // 1) Per display point: power-average the bins it covers (or interpolate when narrower than a bin).
+    for (int i = 0; i < opts.numDisplayPoints; ++i)
+    {
+        const auto& p = points[(size_t) i];
+        float db = opts.floorDb;
+        if (p.aboveNyquist) {}
+        else if (p.last < p.first)
+        {
+            const float a = binDb[(size_t) p.first];
+            db = a + (binDb[(size_t) p.first + 1] - a) * p.fraction;
+        }
+        else
+        {
+            float sum = 0.0f;
+            for (int b = p.first; b <= p.last; ++b) sum += power[(size_t) b];
+            db = toDb (sum / (float) (p.last - p.first + 1));
+        }
+        targets[(size_t) i] = db + p.offsetDb;
+    }
+
+    // 2) Fractional-octave smoothing across display points (keeps the curve calm and readable).
+    for (int pass = 0; pass < opts.smoothingPasses; ++pass)
+    {
+        float prev = targets[0];
+        for (int i = 1; i < opts.numDisplayPoints - 1; ++i)
+        {
+            const float cur = targets[(size_t) i];
+            targets[(size_t) i] = 0.25f * prev + 0.5f * cur + 0.25f * targets[(size_t) i + 1];
+            prev = cur;
+        }
+    }
+}
+
+/** Compares with the levels at the time of the last yes, so that slow movements add up until they are seen. */
+bool SpectrumAnalyzer::movedVisibly() noexcept
+{
+    constexpr float visible = 0.01f;   // dB: a fraction of a pixel in any display
+    const float low = opts.lowestShownDb;
+    for (size_t i = 0; i < levels.size(); ++i)
+        if (std::abs (juce::jmax (low, levels[i]) - juce::jmax (low, shown[i])) > visible)
+        {
+            shown = levels;
+            return true;
+        }
+    return false;
+}
 
 bool SpectrumAnalyzer::update (double elapsedSeconds)
 {
@@ -278,12 +423,7 @@ bool SpectrumAnalyzer::update (double elapsedSeconds)
         if (fresh > 0)
         {
             source.readFrom (start, scratch.data(), fresh);
-            for (int i = 0; i < fresh; ++i)
-            {
-                ring[(size_t) ringPos] = scratch[(size_t) i];
-                ringPos = (ringPos + 1) & (fftSize - 1);
-            }
-            newSamples += fresh;
+            feed (scratch.data(), fresh);
         }
     }
     else
@@ -291,15 +431,11 @@ bool SpectrumAnalyzer::update (double elapsedSeconds)
         int n = 0;
         while ((n = source.pull (scratch.data(), (int) scratch.size())) > 0)
         {
-            for (int i = 0; i < n; ++i)
-            {
-                ring[(size_t) ringPos] = scratch[(size_t) i];
-                ringPos = (ringPos + 1) & (fftSize - 1);
-            }
-            newSamples += n;
+            feed (scratch.data(), n);
             got += n;
         }
     }
+    newSamples += got;
 
     pendingSeconds += elapsedSeconds;
     idleSeconds = got > 0 ? 0.0 : idleSeconds + elapsedSeconds;
@@ -312,14 +448,9 @@ bool SpectrumAnalyzer::update (double elapsedSeconds)
         // No data any more (transport stopped): let the display decay gracefully.
         const float fall = (float) (opts.releaseDbPerSec * pendingSeconds);
         pendingSeconds = 0.0;
-        bool changed = false;
         for (auto& l : levels)
-        {
-            const float n = juce::jmax (opts.floorDb, l - fall);
-            changed |= std::abs (n - l) > 1.0e-4f;
-            l = n;
-        }
-        return changed;
+            l = juce::jmax (opts.floorDb, l - fall);
+        return movedVisibly();
     }
 
     newSamples = 0;
@@ -330,60 +461,7 @@ bool SpectrumAnalyzer::update (double elapsedSeconds)
     const float rise = 1.0f - std::pow (1.0f - juce::jlimit (0.0f, 0.999f, opts.attack), (float) juce::jmax (0.25, since * 60.0));
     pendingSeconds = 0.0;
 
-    for (int i = 0; i < fftSize; ++i)
-        fftData[(size_t) i] = ring[(size_t) ((ringPos + i) & (fftSize - 1))] * window[(size_t) i];
-    std::fill (fftData.begin() + fftSize, fftData.end(), 0.0f);
-
-    fft->performFrequencyOnlyForwardTransform (fftData.data(), true);
-
-    // Window coherent gain for Blackman-Harris ~0.35875
-    const float norm = 2.0f / ((float) fftSize * 0.35875f);
-    const int numBins = fftSize / 2 + 1;
-    for (int b = 0; b < numBins; ++b)
-        binDb[(size_t) b] = juce::Decibels::gainToDecibels (fftData[(size_t) b] * norm, opts.floorDb);
-
-    const float binHz = (float) (sr / fftSize);
-
-    // 1) Per display point: power-average the bins it covers (or interpolate when narrower than a bin).
-    for (int i = 0; i < opts.numDisplayPoints; ++i)
-    {
-        const float f = freqs[(size_t) i];
-        const float fLo = (i > 0 ? std::sqrt (f * freqs[(size_t) i - 1]) : f);
-        const float fHi = (i < opts.numDisplayPoints - 1 ? std::sqrt (f * freqs[(size_t) i + 1]) : f);
-        const float bLo = fLo / binHz, bHi = fHi / binHz;
-        float db;
-
-        if (bHi - bLo < 1.0f)
-        {
-            const float pos = juce::jlimit (0.0f, (float) (numBins - 2), f / binHz);
-            const int i0 = (int) pos;
-            const float frac = pos - (float) i0;
-            db = binDb[(size_t) i0] + (binDb[(size_t) i0 + 1] - binDb[(size_t) i0]) * frac;
-        }
-        else
-        {
-            const int b0 = juce::jlimit (0, numBins - 1, (int) std::ceil (bLo));
-            const int b1 = juce::jlimit (b0, numBins - 1, (int) std::floor (bHi));
-            double power = 0.0;
-            for (int b = b0; b <= b1; ++b) power += std::pow (10.0, binDb[(size_t) b] * 0.1);
-            db = (float) (10.0 * std::log10 (juce::jmax (1.0e-14, power / (double) (b1 - b0 + 1))));
-        }
-
-        if (f > sr * 0.5) db = opts.floorDb;
-        targets[(size_t) i] = db + opts.slopeDbPerOct * std::log2 (f / 1000.0f);
-    }
-
-    // 2) Fractional-octave smoothing across display points (keeps the curve calm and readable).
-    for (int pass = 0; pass < opts.smoothingPasses; ++pass)
-    {
-        float prev = targets[0];
-        for (int i = 1; i < opts.numDisplayPoints - 1; ++i)
-        {
-            const float cur = targets[(size_t) i];
-            targets[(size_t) i] = 0.25f * prev + 0.5f * cur + 0.25f * targets[(size_t) i + 1];
-            prev = cur;
-        }
-    }
+    readTargets();
 
     // 3) Ballistics
     for (int i = 0; i < opts.numDisplayPoints; ++i)
@@ -394,7 +472,7 @@ bool SpectrumAnalyzer::update (double elapsedSeconds)
         else        l = juce::jmax (db, l - fall);
     }
 
-    return true;
+    return movedVisibly();
 }
 
 juce::Path SpectrumAnalyzer::createPath (juce::Rectangle<float> b, float minDb, float maxDb, float minHz, float maxHz, bool closed) const

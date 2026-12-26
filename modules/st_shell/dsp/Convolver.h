@@ -1,6 +1,6 @@
 #pragma once
 
-#include "RealFft.h"
+#include "../core/RealFft.h"
 
 #include <array>
 #include <atomic>

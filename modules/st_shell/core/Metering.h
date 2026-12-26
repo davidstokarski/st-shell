@@ -1,5 +1,7 @@
 #pragma once
 
+#include "RealFft.h"
+
 namespace st
 {
 
@@ -90,6 +92,7 @@ struct SpectrumAnalyzerOptions
                                     // update() (every display frame) once >= 64 new samples arrived. Larger values
                                     // save CPU in compact views (e.g. 1024 for multiview modules).
     bool nonConsuming = false;      // read the source's history tap instead of its FIFO (several analysers per source)
+    float lowestShownDb = -1000.0f; // bottom of the display: what moves below it does not count as a change (update())
 };
 
 /** UI-side FFT analyser. Call update() from a timer; read display levels. */
@@ -100,9 +103,16 @@ public:
 
     explicit SpectrumAnalyzer (AnalyzerSource&, Options = {});
 
-    /** Pulls new samples, runs FFT, updates smoothed levels. Returns true if levels changed. Call it once per display
-        frame (st::FrameClock) with the frame's dt: the analyser then moves on every refresh of the monitor. */
+    /** Pulls new samples, runs FFT, updates smoothed levels. Call it once per display frame (st::FrameClock) with the
+        frame's dt: the analyser then moves on every refresh of the monitor.
+
+        Returns true if the picture has to be drawn again: some level moved by more than an eye can see since the last
+        time it said so. With silence, or a signal below the display, it is false, so a window that only repaints on
+        true costs nothing then (hosts keep calling a plug-in with silence while the transport stands still). */
     bool update (double elapsedSeconds);
+
+    /** The bottom of the display when it can change (see SpectrumAnalyzerOptions::lowestShownDb). */
+    void setLowestShownDb (float db) noexcept { opts.lowestShownDb = db; }
 
     const std::vector<float>& getLevelsDb() const noexcept { return levels; }
     float getFrequencyForPoint (int i) const noexcept { return freqs[(size_t) i]; }
@@ -116,14 +126,33 @@ public:
 private:
     AnalyzerSource& source;
     Options opts;
-    std::unique_ptr<juce::dsp::FFT> fft;
-    std::vector<float> ring, window, fftData, binDb, levels, targets, freqs, scratch;
+
+    /** How one display point is read from the bins: the average power of first..last where it covers several, else in
+        dB between `first` and the next one. */
+    struct Point
+    {
+        int first = 0, last = 0;      // last < first: between two bins
+        float fraction = 0.0f;
+        float offsetDb = 0.0f;        // the tilt
+        bool aboveNyquist = false;
+    };
+
+    std::unique_ptr<dsp::RealFft> fft;
+    std::vector<float> ring, window, time, re, im, power, binDb, levels, shown, targets, freqs, scratch;
+    std::vector<Point> points;
     int ringPos = 0, fftSize = 0, newSamples = 0;
+    int numSeparateBins = 0;          // bins 0 .. n - 1 are needed in dB one by one
+    int silentSamples = 0;            // how many of the newest samples lie below anything the bins can show
+    bool targetsAreSilence = false;
     uint32_t lastHistory = 0;
     bool historyPrimed = false;
     double pendingSeconds = 0.0, idleSeconds = 0.0;   // ballistics time since the last update / without any data
     double lastSampleRate = 0.0;
+
     void rebuildMapping (double sr);
+    void feed (const float* samples, int n) noexcept;
+    void readTargets() noexcept;
+    bool movedVisibly() noexcept;
 };
 
 } // namespace st

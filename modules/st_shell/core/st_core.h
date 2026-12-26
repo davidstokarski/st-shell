@@ -14,5 +14,6 @@
 #include "Params.h"
 #include "SessionListener.h"
 #include "Simd.h"
+#include "RealFft.h"
 #include "Metering.h"
 #include "LevelHistory.h"

@@ -14,7 +14,6 @@
 //   Delay.h        integer DelayLine (latency compensation)
 //   Envelope.h     EnvelopeFollower
 //   EqDesign.h     analog-matched parametric EQ bands (bell/shelf/cut/notch/BP/tilt/AP), EqCascade
-//   RealFft.h      real FFT for audio-thread work (Accelerate on a Mac, JUCE elsewhere)
 //   Convolver.h    partitioned FFT convolver (mono/diagonal/2x2), with or without latency, lock-free IR swap
 //   Stft.h         streaming STFT (sqrt-Hann WOLA, hop N/4) with per-frame spectral callback
 //
@@ -32,6 +31,5 @@
 #include "Envelope.h"
 #include "Reverb.h"
 #include "EqDesign.h"
-#include "RealFft.h"
 #include "Convolver.h"
 #include "Stft.h"
