@@ -55,8 +55,8 @@
   picture only once the thing has stood still for a frame (`st::StillPicture` does both).
 - Whatever keeps pictures needs a test that compares them with the same drawn anew after every kind of change, and that keeps
   them again before the next change (else an old picture is gone before it could show). `testing/st_pictures.h`:
-  `onlyRounding (count, most)` is the limit (nothing on the Mac; the other renderers round some edges differently in a kept
-  picture), `saveDifference (kept, anew, at, what)` writes the spot enlarged; on GitHub it is in `test-results/differences`.
+  `onlyRounding (count, kept, anew)` is the limit (nothing on the Mac; the other renderers round edges and letters differently in
+  a kept picture, by a fraction of a pixel), `saveDifference (kept, anew, at, what)` writes the spot enlarged; on GitHub it is in `test-results/differences`.
 - An image that is to be copied pixel by pixel must not start a hair before a pixel (a rounding error is enough): JUCE's own
   renderer on Linux then blends all of it with its neighbours. Add `st::paint::pastThePixel` to its place.
 - Three things that cost far more on a Mac than they look: filling a path with an image (`st::paint::fillPathWithImage` instead),

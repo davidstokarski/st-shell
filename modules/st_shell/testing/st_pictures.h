@@ -34,17 +34,50 @@ inline void saveDifference (const juce::Image& kept, const juce::Image& anew, ju
     if (stream.openedOk()) juce::PNGImageFormat().writeImageToStream (out, stream);
 }
 
+/** True if no pixel differs by more than a shift of a fraction of a pixel explains: about half of what the pixels around it
+    span. (Rounding was seen to reach 0.4 of that; one whole pixel aside, or another text, gives 0.9 and more. What is as faint
+    as 8 of 255 does not count, and thin letters or lines in a slightly different shade pass: the Mac finds those.)
+    `except`: places that are not looked at. */
+inline bool apartByAFraction (const juce::Image& kept, const juce::Image& anew, const juce::RectangleList<int>& except = {})
+{
+    constexpr int faint = 8;
+    constexpr float part = 0.55f;
+    if (kept.getBounds() != anew.getBounds()) return false;
+    const juce::Image::BitmapData a (kept, juce::Image::BitmapData::readOnly), b (anew, juce::Image::BitmapData::readOnly);
+    if (a.pixelStride != b.pixelStride) return false;
+    for (int y = 0; y < a.height; ++y)
+        for (int x = 0; x < a.width; ++x)
+        {
+            const auto *p = a.getPixelPointer (x, y), *q = b.getPixelPointer (x, y);
+            for (int c = 0; c < a.pixelStride; ++c)
+            {
+                const int apart = std::abs ((int) p[c] - (int) q[c]);
+                if (apart <= faint || except.containsPoint (x, y)) continue;
+                int least = 255, most = 0;
+                for (int v = juce::jmax (0, y - 1); v <= juce::jmin (a.height - 1, y + 1); ++v)
+                    for (int u = juce::jmax (0, x - 1); u <= juce::jmin (a.width - 1, x + 1); ++u)
+                    {
+                        const int beside = b.getPixelPointer (u, v)[c];
+                        least = juce::jmin (least, beside);
+                        most = juce::jmax (most, beside);
+                    }
+                if ((float) (apart - faint) > part * (float) (most - least)) return false;
+            }
+        }
+    return true;
+}
+
 /** True if two pictures of the same thing are the same but for rounding; `count` = how many values are further apart than the
-    test allows anywhere, `most` = the largest difference. None at all on the Mac. The other renderers place edges and texts in
-    steps of 1/256 of a pixel, counted from the picture's corner: some edges fall to the other side of a step in a kept picture,
-    a few hundred pixels in a whole window. (What is out of date differs by more, and on the Mac as well.) */
-inline bool onlyRounding (int count, int most)
+    test allows anywhere. On the Mac there may be none. The other renderers place edges in steps of 1/256 of a pixel and single
+    letters in steps of a quarter of one, counted from the picture's corner: in a kept picture some fall to the other side of a
+    step. (What is out of date differs by more, and on the Mac as well.) */
+inline bool onlyRounding (int count, const juce::Image& kept, const juce::Image& anew, const juce::RectangleList<int>& except = {})
 {
    #if JUCE_MAC
-    juce::ignoreUnused (most);
+    juce::ignoreUnused (kept, anew, except);
     return count == 0;
    #else
-    return count == 0 || (count <= 2000 && most <= 32);
+    return count == 0 || apartByAFraction (kept, anew, except);
    #endif
 }
 

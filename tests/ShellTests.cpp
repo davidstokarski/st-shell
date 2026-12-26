@@ -5,6 +5,7 @@
 
 #include <st_shell/st_shell.h>
 #include <st_shell/testing/st_gestures.h>
+#include <st_shell/testing/st_pictures.h>
 #include <st_shell/testing/st_test_app.h>
 
 #include <atomic>
@@ -1380,7 +1381,12 @@ void testStillPicture()
                 std::array<int, 4> apart {};
                 for (auto& a : apart) a = mostApart (plain, shown (window, scale), plain.getBounds());
                 check (tile.painted == 2, "painted directly, then for the picture, then no more: " + juce::String (tile.painted) + what);
-                check (apart[0] == 0 && apart[1] <= 6 && apart[1] == apart[3], "looks the same: " + juce::String (apart[0]) + ", " + juce::String (apart[1]) + ", " + juce::String (apart[3]) + " apart" + what);
+               #if JUCE_MAC
+                constexpr int aside = 0;
+               #else
+                constexpr int aside = 4;             // (painted 1.5/256 of a pixel aside, so that the picture is the same)
+               #endif
+                check (apart[0] <= aside && apart[1] <= 6 && apart[1] == apart[3], "looks the same: " + juce::String (apart[0]) + ", " + juce::String (apart[1]) + ", " + juce::String (apart[3]) + " apart" + what);
                 ++tile.value;
                 tile.painted = 0;
                 shown (window, scale);
@@ -1392,6 +1398,40 @@ void testStillPicture()
                 check (after <= 6, "the new picture is the new state: " + juce::String (after) + " apart" + what);
                 tile.still.clear();
             }
+}
+
+/** The limit for kept pictures off the Mac: a letter or an edge a fraction of a pixel aside passes, what is out of date does not. */
+void testPictureLimit()
+{
+    std::cout << "Limit for kept pictures" << std::endl;
+    auto picture = [] (float dx, float dy, const char* text, bool line = true, juce::Colour lamp = juce::Colours::orange)
+    {
+        juce::Image image (juce::Image::ARGB, 160, 60, true, juce::SoftwareImageType());
+        juce::Graphics g (image);
+        g.fillAll (juce::Colour (0xff141318));
+        g.addTransform (juce::AffineTransform::translation (dx, dy));
+        g.setColour (lamp);
+        g.fillEllipse (140.0f, 6.0f, 9.0f, 9.0f);
+        g.setColour (juce::Colours::white);
+        juce::Path letters;
+        juce::GlyphArrangement a;
+        a.addLineOfText (st::fonts::medium (22.0f), text, 12.0f, 32.0f);
+        a.createPath (letters);
+        g.fillPath (letters);
+        if (line) g.fillRect (12.0f, 44.0f, 120.0f, 1.0f);
+        return image;
+    };
+    const auto anew = picture (0.0f, 0.0f, "GR 0.0");
+    auto passes = [&] (const juce::Image& kept) { return st::testing::apartByAFraction (kept, anew); };
+    check (passes (picture (0.0f, 0.0f, "GR 0.0")), "the same picture");
+    for (const auto& [dx, dy] : { std::pair (0.25f, 0.0f), std::pair (-0.25f, 0.0f), std::pair (0.0f, 0.25f), std::pair (0.004f, -0.004f) })
+        check (passes (picture (dx, dy, "GR 0.0")), "a fraction of a pixel aside: " + juce::String (dx, 3) + ", " + juce::String (dy, 3));
+    for (const auto& [dx, dy] : { std::pair (1.0f, 0.0f), std::pair (0.0f, 1.0f), std::pair (0.0f, -1.0f) })
+        check (! passes (picture (dx, dy, "GR 0.0")), "a whole pixel aside: " + juce::String (dx, 3) + ", " + juce::String (dy, 3));
+    check (! passes (picture (0.0f, 0.0f, "GR 0.1")), "another number");
+    check (! passes (picture (0.0f, 0.0f, "GR 0.0", false)), "a line is missing");
+    check (! passes (picture (0.0f, 0.0f, "GR 0.0", true, juce::Colours::orange.darker (0.15f))), "another colour");
+    check (st::testing::apartByAFraction (picture (0.0f, 0.0f, "GR 0.0", false), anew, juce::Rectangle<int> (0, 40, 160, 10)), "a place that is not looked at");
 }
 
 /** A clock slower than the display fires as often as asked, with the whole time between two calls. */
@@ -1425,7 +1465,7 @@ int main (int argc, char** argv)
         juce::ScopedJuceInitialiser_GUI juceInit;
         const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "arrival", testArrival }, { "restore", testRestoring }, { "undo", testUndo }, { "prompt", testPrompt },
                                                             { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased }, { "multiview", testMultiView }, { "blur", testBlur }, { "clock", testClock },
-                                                            { "glass", testGlass }, { "imageinpath", testImageInPath }, { "still", testStillPicture } };
+                                                            { "glass", testGlass }, { "imageinpath", testImageInPath }, { "still", testStillPicture }, { "limit", testPictureLimit } };
         for (const auto& [name, test] : parts)
             if (only.isEmpty() || only.contains (name)) test();
     }
