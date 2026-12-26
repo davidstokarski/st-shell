@@ -8,6 +8,7 @@
   bounded output, no NaN/Inf, CPU print.
 - DSP unit tests for anything new (shell: `st_dsp_tests`, `StModTests`, `StReverbTests`). `StShellTests` covers what every
   plug-in shares around its sound: saving on any thread, undo, presets, header, prompts, typed values (`--only save,undo`).
+  `st_dsp_tests` takes the names of its parts too (`st_dsp_tests stft convolver`): run them side by side.
 - State, presets or undo touched: the restore test under both sanitizers, each in a build folder of its own (nothing but the checks
   in the output = clean): `cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DST_SHELL_BUILD_TESTS=ON
   -DCMAKE_CXX_FLAGS=-fsanitize=address -DCMAKE_OBJCXX_FLAGS=-fsanitize=address -DCMAKE_C_FLAGS=-fsanitize=address`, then
@@ -38,6 +39,19 @@
   advanced by `dt` so motion has the same speed at 60 and 120 Hz.
 - Static parts cached (`setBufferedToImage`), backdrop cached.
 - Heavy work (blur images, path building for static things) cached and invalidated on change.
+- Playing must cost little more than not playing, and silence nothing. Measure it: `testing/st_load.h` (`st::LoadTest`, test
+  tools only) opens the real editor in a real window, plays, and prints the processor time of the whole program, the message
+  thread and the audio thread (ST EQ: `StEqPluginTests --load`, parts with `--only open,selected`, `--playing` without the
+  silent runs). About as many frames per second as the display has while playing, 1 or 2 with silence. More frames than the
+  display has: something repaints from a timer of its own (see `FrameClock` in COMPONENTS.md).
+- Where the time goes: build with `-DST_PROFILE=1` and put `ST_PROFILE_SCOPE ("name")` into the functions in question;
+  `LoadTest` prints them. Without the flag the scopes are gone.
+- What a frame costs on a Mac: a window that draws any line or shape in a frame costs a fixed amount (about 5 % of a core at
+  120 frames), the next shapes little, a stored picture that stays the same next to nothing, a picture made anew for each frame
+  as much as everything else together. So keep what stands still as a picture, draw what moves directly, and make the
+  picture only once the thing has stood still for a frame.
+- A kept picture needs a test that it is never out of date: ST EQ's `testStoredPictures` compares it with a fresh drawing after
+  every kind of change.
 
 ## Interaction
 - Every control: drag, shift-drag, double-click entry, cmd-click reset (`testing/st_gestures.h` runs both on the whole editor), wheel, right-click menu (native), undo/redo.

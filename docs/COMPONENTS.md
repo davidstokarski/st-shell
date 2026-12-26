@@ -11,7 +11,7 @@ Everything here is in namespace `st` unless noted. Paths are relative to `module
 | `TextPrompt::show (parent, title, text, ok, callback)` | In-window text prompt (preset save); avoids native dialogs in hosts. Return in the field confirms, Esc closes it from anywhere inside. |
 | `Popover` | Base for floating panels: shadow margin, title + subtitle, × and Esc, click-through margin. `setTint (colour)` puts a small dot of that colour before the title (silk style: the band it belongs to). Override `layoutContent (contentBounds)` / `paintContent (g)`; use `getHeaderBounds()` for header controls; size with `Popover::totalSize (w, h)`. |
 | `Animated` | `setTarget`, `tick (dt, speed)` → true while moving. Repaint while it is true: the last move it tells is the end, and it comes to rest exactly on the target, however large (pixels, Hz). Use for every visual transition. |
-| `FrameClock (component, onFrame)` | vblank-driven callback at the display's refresh rate (≤60 fps when the shared "Cap Frame Rate" setting, `userSettings::isFrameRateCapped`, is on), timer fallback offscreen; `getDisplayRate()`. One per editor is usually enough. |
+| `FrameClock (component, onFrame)` | vblank-driven callback at the display's refresh rate (≤60 fps when the shared "Cap Frame Rate" setting, `userSettings::isFrameRateCapped`, is on), timer fallback offscreen; `getDisplayRate()`. One per editor is usually enough. A third argument asks for fewer calls (`30.0` for a live value in a dial): all such clocks of a window fire in the same refresh. Use it instead of a `juce::Timer` for anything that repaints: a repaint between two refreshes makes the system draw the window one more time. |
 | Keyboard | A click on something that doesn't take the keyboard gives it to the window (`EditorBase`), never to the first button JUCE finds: Cmd-Z works after every click, Return and Space stay the host's. The header's buttons never take it. Components that need keys say so (`setWantsKeyboardFocus (true)`) or grab them. |
 | `UndoHistoryList` | The header's undo history: rest the pointer on Undo / Redo (or `HeaderBar::showUndoHistory()`) for the recent edits, newest first, undone ones dimmed; click a row to jump there. Rows are transaction names: `ParameterControl` names every edit "Parameter  value"; name your own with `beginNewTransaction (name)` / `setCurrentTransactionName`. A gesture on a shell control is in the history as soon as it ends. Values changed any other way (the host, `setValueNotifyingHost`) reach the state a moment later, so undo from code or a key goes through `ProcessorBase::undoLastStep()`, which takes them along. Own controls with an attachment of their own use `st::gesture::begin / end / set` (`ui/Knob.h`) in place of the attachment's: a step of its own, named, and in the history at once. |
 | `showMenu (menu, target, onResult, atMouse)` | Native dark NSMenu on macOS, JUCE's menu in the ST look elsewhere. Item `action`s fire; result = item ID. |
@@ -45,6 +45,10 @@ Everything here is in namespace `st` unless noted. Paths are relative to `module
 (Blackman-Harris FFT, fractional-octave smoothing, `createPath`). Call `update (dt)` from the `FrameClock`: with the default
 `hopSize = 0` it computes a fresh FFT on every display frame (in step with the monitor) and its rise smoothing is time
 based; a larger `hopSize` is the minimum new samples per FFT, for cheap compact views (multiview modules).
+`update` returns true only if the picture has to be drawn again: repaint on that and nothing else, then silence costs
+nothing. Tell it the bottom of the display (`lowestShownDb` / `setLowestShownDb`), so what moves below it doesn't count.
+Where a spectrum is drawn several times per frame (body, line, threads, a blurred copy), take `createOutline` once and
+build the paths from its points instead of calling `createPath` for each.
 `LevelHistory` (`core/LevelHistory.h`): lock-free level / gain-change history for scrolling dynamics displays (one
 frame every ~4 ms: in / out / detector peaks and the signed gain change, negative = reduction, positive = upward),
 written by the audio thread, read without consuming by any number of views. `ui/LevelHistoryView.h`: `HistoryReader`
@@ -65,6 +69,10 @@ parameter. The binder and the trails treat each zone like a knob of its own, so 
 depth drag or menu because it moved onto a ring or a curve. `Knob` (dial ring) and `ToneCurve` (every point) do this.
 
 ## Painting helpers — `theme/LookAndFeel.h` (`st::paint::`)
+
+What a plug-in adds to the window's backdrop (a strip behind the header, a hairline) goes into
+`EditorBase::paintBackdropDetail`: it is drawn once, into the stored backdrop. Overriding `paintBackground` draws it anew
+in every frame.
 
 `knobDisc`, `pillHandle`, `greyButton`, `connectorDot`, `lightTrail`, `fadedLine`, `tray`, `glass`, `panel`, `well`,
 `softShadow`, `glowStroke`, `caption`; silk style: `liftedTab`, `menuArrow`, `silkCap`, `smokedPanel`. Icons: `st::icons::draw (g, Icon::..., area, colour)` — includes `pencil`,
