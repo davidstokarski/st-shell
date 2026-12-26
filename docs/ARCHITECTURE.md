@@ -7,7 +7,7 @@ before it:
 
 | Layer | Contents |
 |---|---|
-| `core/` | `st::params` (ranges, formatters, builders, `Ref`), `MeterSource`, `AnalyzerSource`, `SpectrumAnalyzer`, `SessionListener` |
+| `core/` | `st::params` (ranges, formatters, builders, `Ref`), `MeterSource`, `AnalyzerSource`, `SpectrumAnalyzer`, `RealFft` (`st::dsp`), `SessionListener` |
 | `dsp/` | `st::dsp`: `Biquad`, `Svf`, `TiltFilter`, `OnePole`, `DcBlocker`, `Crossover` (LR 12/24/48, ≤8 bands), `eq::` analog-matched EQ design + `EqCascade`, `PartitionedConvolver`, `UpDownCompressor`, `Oversampler` (1–16x, optionally to 64x), `DelayLine`, `EnvelopeFollower`, `Reverb` (8 types), `LinearSmoother`, utils |
 | `mod/` | `st::mod::ModMatrix` (LFOs, envelope followers, macros, routings in `apvts.state`) |
 | `state/` | `ProcessorBase`, `PresetManager`, `ABCompare` |
@@ -81,6 +81,9 @@ compiled, so **register new files in the aggregator** or they won't build. On Ap
   It fires on every display refresh (120 Hz on ProMotion screens) unless the user caps the frame rate, so advance
   animation, ballistics and analysers by its `dt`, never by a fixed step per frame.
 - Cache static components: `setBufferedToImage (true)` on header, footer, control bars.
+- Repaint only from a `FrameClock` (its third argument for slower things), only when something visible changed, and only the
+  area that did. Inside a display that moves with the sound, keep what stands still as pictures. With silence the window
+  must come to rest. What each of these costs, and how to measure it: QUALITY.md, "UI performance".
 
 ## Modulation
 
