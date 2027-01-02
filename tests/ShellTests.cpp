@@ -1,6 +1,6 @@
 // ST Shell tests of what every plug-in shares around its sound: saving, undo, factory presets, the header, prompts, typed values
 // and eased values. Console app; exit code = number of failed checks.
-//   StShellTests [--only part,part] [--seconds n] [--shots folder]      parts: header save arrival restore wait older learned told undo keys prompt typed presets eased multiview feel pointer lower
+//   StShellTests [--only part,part] [--seconds n] [--shots folder]      parts: header save arrival restore wait older learned told undo keys prompt typed presets eased gone multiview feel pointer lower
 //   (seconds: how long the restore, the wait and the learned test go on, the first two twice)
 
 #include <st_shell/st_shell.h>
@@ -2152,6 +2152,17 @@ void testEased()
 }
 
 //==============================================================================
+/** Counts the gestures a host has been told of. */
+struct Gestures : juce::AudioProcessorParameter::Listener
+{
+    explicit Gestures (juce::AudioProcessorParameter& q) : p (q) { p.addListener (this); }
+    ~Gestures() override { p.removeListener (this); }
+    void parameterValueChanged (int, float) override {}
+    void parameterGestureChanged (int, bool starts) override { open += starts ? 1 : -1; ++told; }
+    juce::AudioProcessorParameter& p;
+    int open = 0, told = 0;
+};
+
 /** An instance on a track whose card has a handle and five knobs. */
 struct OnTrack : Plugin
 {
@@ -2205,6 +2216,95 @@ void shoot (juce::Component& c, const char* name, const char* group = "multiview
     file.deleteFile();
     juce::FileOutputStream out (file);
     juce::PNGImageFormat().writeImageToStream (c.createComponentSnapshot (c.getLocalBounds(), true, 2.0f), out);
+}
+
+/** The window closes, or a control goes, while the mouse button is down. */
+void testGone()
+{
+    std::printf ("Controls that go in the middle of a gesture, and a switch that is held\n");
+    using namespace st::testing;
+    OnTrack p ("Gone");
+    auto* um = &p.undoManager;
+    auto drop = [&p] (std::unique_ptr<juce::Component> c, const char* id, juce::Point<float> at, const juce::String& what)
+    {
+        p.settle();
+        Gestures host (p.param (id));
+        const float before = p.plain (id);
+        c->mouseDown (mouseEvent (*c, at));
+        for (float y : { 10.0f, 20.0f }) c->mouseDrag (mouseEvent (*c, at).withNewPosition (at.translated (0.0f, -y)));
+        const bool open = host.open == 1;
+        c.reset();
+        check (open && host.open == 0 && ! near (p.plain (id), before) && p.steps() == 1, what + ": the host hears the end of the gesture, and it is one step (" + juce::String (host.open) + " open)");
+    };
+    auto sized = [] (std::unique_ptr<juce::Component> c, int w, int h) { c->setBounds (0, 0, w, h); return c; };
+    drop (sized (std::make_unique<st::Knob> (p.param ("gain"), um), 80, 100), "gain", { 40.0f, 40.0f }, "a knob");
+    drop (sized (std::make_unique<st::NumberBox> (p.param ("mix"), um), 80, 24), "mix", { 40.0f, 12.0f }, "a number");
+    drop (sized (std::make_unique<st::Fader> (p.param ("mix"), um), 40, 160), "mix", { 20.0f, 80.0f }, "a fader");
+    {
+        auto view = std::make_unique<OnTrack::View> (p);
+        view->setSize (view->widthFor (150.0f, 1.0f, 5), 150);
+        const auto at = view->getHandlesNow()[0].area.getCentre();
+        drop (std::move (view), "gain", at, "a card's handle");
+    }
+
+    // a listening switch: on while it is held, whatever ends that; only a click is a step, and listening leaves the redo list alone
+    auto& listen = p.param ("strict");
+    auto isOn = [&listen] { return listen.getValue() > 0.5f; };
+    const juce::Point<float> at { 20.0f, 10.0f };
+    for (bool inverted : { false, true })
+    {
+        const float off = inverted ? 1.0f : 0.0f;
+        const juce::String name = inverted ? "an inverted switch" : "a switch";
+        listen.setValueNotifyingHost (off);
+        auto make = [&]
+        {
+            auto c = std::make_unique<st::ToggleChip> (listen, um, "Delta");
+            c->setPressAndHold (true);
+            c->setInverted (inverted);
+            c->setBounds (0, 0, 60, 20);
+            return c;
+        };
+        p.settle();
+        Gestures host (listen);
+        auto chip = make();
+        chip->mouseDown (mouseEvent (*chip, at));
+        const bool heard = isOn() != inverted;
+        chip.reset();
+        check (heard && isOn() == inverted && host.open == 0, name + " that is held when the window closes is off again");
+
+        chip = make();
+        p.settle();
+        p.param ("gain").setValueNotifyingHost (0.3f);
+        p.apvts.copyState();
+        p.undoLastStep();
+        chip->mouseDown (mouseEvent (*chip, at));
+        st::pumpMessages (0.5);
+        chip->mouseUp (mouseEvent (*chip, at));
+        st::pumpMessages (0.3);
+        check (isOn() == inverted && p.steps() == 0 && p.undoManager.canRedo(), name + " that was held is no step, and redo still goes");
+
+        click (*chip, at);
+        check (isOn() != inverted && p.steps() == 1, "a click on " + name + " is one");
+        st::pumpMessages (0.3);
+        check (p.steps() == 1, "... and stays one");
+        p.undoLastStep();
+        check (isOn() == inverted, "undo switches it off");
+        p.jumpInHistory (1);
+        check (isOn() != inverted, "redo on");
+        click (*chip, at);
+        check (isOn() == inverted && p.steps() == 2, "the next click is another step");
+        p.undoLastStep();
+        check (isOn() != inverted, "which undo takes back");
+    }
+
+    // two edits right after another that begin their steps themselves, as a display does
+    p.settle();
+    p.undoManager.beginNewTransaction ("First");
+    p.set ("gain", -6.0f);
+    p.undoManager.beginNewTransaction ("Second");
+    p.set ("mix", 70.0f);
+    p.undoLastStep();
+    check (p.steps() == 1 && near (p.plain ("gain"), -6.0f) && ! near (p.plain ("mix"), 70.0f), "the second of two edits is a step of its own");
 }
 
 void testMultiView()
@@ -2711,6 +2811,15 @@ void testPointer()
         puts.clear();
         window.click (*knob, { 40.0f, 40.0f });
         check (puts.empty(), "a click moves nothing");
+
+        // the control goes while it holds the pointer
+        puts.clear();
+        send ({ 340.0f, 160.0f }, 0);
+        for (float y = 0.0f; y < 30.0f; y += 1.0f) send ({ 340.0f, 160.0f - y }, M::leftButtonModifier);
+        hidden = source.isUnboundedMouseMovementEnabled();
+        delete box;
+        check (hidden && ! source.isUnboundedMouseMovementEnabled() && puts.size() == 1 && puts[0].getDistanceFrom ({ 380.0f, 220.0f }) < 0.5f, "a control that goes in the middle of a drag gives it back first");
+        send ({ 340.0f, 130.0f }, 0);
     }
     {
         // a card of another plug-in: it says that it wants the pointer, and the one that shows the card holds it
@@ -3291,7 +3400,7 @@ int main (int argc, char** argv)
     {
         juce::ScopedJuceInitialiser_GUI juceInit;
         const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "arrival", testArrival }, { "restore", testRestoring }, { "wait", testWaiting }, { "older", testPreparing }, { "learned", testLearned }, { "told", testTold }, { "undo", testUndo }, { "keys", testKeys }, { "prompt", testPrompt },
-                                                            { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased }, { "multiview", testMultiView }, { "feel", testFeel }, { "pointer", testPointer }, { "lower", testLowerRange }, { "blur", testBlur }, { "clock", testClock },
+                                                            { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased }, { "gone", testGone }, { "multiview", testMultiView }, { "feel", testFeel }, { "pointer", testPointer }, { "lower", testLowerRange }, { "blur", testBlur }, { "clock", testClock },
                                                             { "glass", testGlass }, { "imageinpath", testImageInPath }, { "still", testStillPicture }, { "limit", testPictureLimit }, { "freesize", testFreeSize } };
         for (const auto& [name, test] : parts)
             if (only.isEmpty() || only.contains (name)) test();

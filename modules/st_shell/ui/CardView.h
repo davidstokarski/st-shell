@@ -115,6 +115,7 @@ private:
     void layoutKnobs();
     bool updateValues();
     int handleAt (juce::Point<float>) const;
+    void endDrag();
     juce::Rectangle<float> chipArea (const Heading&) const;
     void timerCallback() override;
 };

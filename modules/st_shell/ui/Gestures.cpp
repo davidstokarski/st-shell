@@ -65,6 +65,7 @@ void HeldPointer::begin (juce::Component& c, const juce::MouseEvent& e)
     if (c.getPeer() == nullptr) return;
     owner = &c;
     home = c.getLocalPoint (e.eventComponent, e.mouseDownPosition);
+    homeOnScreen = c.localPointToGlobal (home);
     e.source.enableUnboundedMouseMovement (true, false);
 }
 
@@ -75,6 +76,15 @@ void HeldPointer::end (const juce::MouseEvent& e)
     if (c == nullptr || ! source.isUnboundedMouseMovementEnabled()) return;     // (it never is for the made-up events of a test)
     source.enableUnboundedMouseMovement (false, true);                          // first: it may move the pointer itself
     if (source.hasMovedSignificantlySincePressed() || e.getDistanceFromDragStart() > 0) put (source, c->localPointToGlobal (home));
+}
+
+HeldPointer::~HeldPointer()
+{
+    if (owner == nullptr) return;
+    auto source = juce::Desktop::getInstance().getMainMouseSource();
+    if (! source.isUnboundedMouseMovementEnabled()) return;
+    source.enableUnboundedMouseMovement (false, true);
+    if (source.hasMovedSignificantlySincePressed()) put (source, homeOnScreen);
 }
 
 //==============================================================================

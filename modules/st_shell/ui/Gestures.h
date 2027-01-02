@@ -41,6 +41,8 @@ namespace feel
 class HeldPointer
 {
 public:
+    HeldPointer() = default;
+    ~HeldPointer();             // (a control can go in the middle of a drag, with its window or alone)
     void begin (juce::Component&, const juce::MouseEvent&);
     void end (const juce::MouseEvent&);
 
@@ -49,7 +51,8 @@ public:
 
 private:
     juce::Component::SafePointer<juce::Component> owner;    // set while held
-    juce::Point<float> home;                                // in the owner
+    juce::Point<float> home, homeOnScreen;                  // in the owner, and where that was at the press
+    JUCE_DECLARE_NON_COPYABLE (HeldPointer)
 };
 
 /** A drag that turns a value: slow, even, Shift at any moment for fine moves, and the pointer comes back. It keeps the exact
