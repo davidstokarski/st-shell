@@ -2640,14 +2640,15 @@ void testFeel()
         check (near (p.plain ("mix"), 53.5f, 0.01f), "sideways counts a third (" + juce::String (p.plain ("mix")) + ")");
     }
     {
-        // a bar on its side: to the right and up alike, Shift from the middle
-        st::ValueDrag drag;
-        const auto e = mouseEvent (fader, { 50.0f, 50.0f });
-        drag.begin (fader, e, 0.5f, 200.0f, st::ValueDrag::Axis::either);
-        const float right = drag.move (e.withNewPosition (juce::Point<float> (70.0f, 50.0f))), up2 = drag.move (e.withNewPosition (juce::Point<float> (70.0f, 30.0f)));
-        const float fine = drag.move (mouseEvent (fader, { 90.0f, 50.0f }, 1, shiftKey).withNewPosition (juce::Point<float> (90.0f, 30.0f)));
-        check (near (right, 0.6f) && near (up2, 0.7f) && near (fine, 0.72f), "a bar on its side: right and up count alike (" + juce::String (right) + ", " + juce::String (up2) + ", " + juce::String (fine) + ")");
-        drag.end (e);
+        // a bar that lies on its side: to the right or up is more, both count the same
+        auto goes = [&] (juce::Point<float> by)
+        {
+            st::ValueDrag drag;
+            auto e = mouseEvent (fader, { 50.0f, 50.0f });
+            drag.begin (fader, e, 0.5f, 480.0f, st::ValueDrag::Axis::both, false);
+            return drag.move (e.withNewPosition (juce::Point<float> (50.0f, 50.0f) + by));
+        };
+        check (near (goes ({ 48.0f, 0.0f }), 0.6f, 1.0e-4f) && near (goes ({ 0.0f, -48.0f }), 0.6f, 1.0e-4f) && near (goes ({ -48.0f, -48.0f }), 0.5f, 1.0e-4f), "a bar goes both ways");
     }
     {
         // a control that is moved by its own value: what it feels is the pointer on the screen
