@@ -660,6 +660,9 @@ inline int run (int argc, char** argv, const juce::String& prefix, std::function
     auto& c = config();
     c.dir = juce::File::getCurrentWorkingDirectory().getChildFile (args[i + 1]);
     for (int k = i + 2; k < args.size(); ++k) c.only.add (args[k]);
+    juce::StringArray there;
+    for (auto& s : scenes) there.add (s.name);
+    if (! partsExist (c.only, there)) return 2;
     c.prefix = prefix;
     c.makeProcessor = std::move (makeProcessor);
     c.scenes = std::move (scenes);

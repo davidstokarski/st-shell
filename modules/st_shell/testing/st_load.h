@@ -246,6 +246,12 @@ private:
 inline int runLoadTool (ProcessorBase& p, const juce::StringArray& args, const std::vector<std::pair<juce::String, std::function<void()>>>& states = {})
 {
     auto value = [&args] (const char* name) { return args.contains (name) ? args[args.indexOf (name) + 1] : juce::String(); };
+    auto only = juce::StringArray::fromTokens (value ("--only"), ",", "");
+    if (only.isEmpty() && args.contains ("--only")) only.add ({});
+    juce::StringArray there { "closed", "open" };
+    for (auto& s : states) there.add (s.first);
+    if (! partsExist (only, there)) return 2;
+
     const bool instrument = p.getTotalNumInputChannels() == 0;
     p.setPlayConfigDetails (instrument ? 0 : 2, 2, 48000.0, 512);
     p.prepareToPlay (48000.0, 512);
@@ -255,7 +261,6 @@ inline int runLoadTool (ProcessorBase& p, const juce::StringArray& args, const s
     load.playNotes = instrument;
     if (args.contains ("--seconds")) load.measureSeconds = value ("--seconds").getDoubleValue();
     if (args.contains ("--scale")) load.windowScale = value ("--scale").getFloatValue();
-    const auto only = juce::StringArray::fromTokens (value ("--only"), ",", "");
     auto part = [&only] (const juce::String& name) { return only.isEmpty() || only.contains (name); };
 
     const bool wake = args.contains ("--wake");

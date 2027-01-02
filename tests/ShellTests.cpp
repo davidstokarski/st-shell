@@ -2733,6 +2733,18 @@ void testFeel()
         check (near (p.plain ("gain"), 1.4f), "nothing while the mouse button is down");
     }
     {
+        // limits of its own, and a handle that moves away from under the pointer
+        st::WheelTurn wheel;
+        auto notch = [&] (juce::Point<float> at) { const auto e = mouseEvent (root, at); const bool same = wheel.goesOn (e); wheel.turnBy (p.param ("gain"), &p.undoManager, 1.0f, juce::Range<float> (-3.0f, 0.5f)); return same; };
+        p.set ("gain", 0.0f);
+        p.settle();
+        const bool first = notch ({ 10.0f, 10.0f }), second = notch ({ 11.0f, 10.0f }), moved = notch ({ 30.0f, 10.0f }), after = notch ({ 30.0f, 10.0f });
+        check (! first && second && ! moved && after, "a turn goes on while the pointer stays");
+        check (near (p.plain ("gain"), 0.5f) && p.steps() == 1, "it ends at the limits it is given (" + juce::String (p.plain ("gain")) + ")");
+        turn (knob, controls[0].at, up);
+        check (! wheel.goesOn (mouseEvent (root, { 30.0f, 10.0f })), "another control in between ends it");
+    }
+    {
         // a list: one entry per notch, it stops at its ends, and the small moves of a trackpad add up
         auto at = [&] { return juce::roundToInt (p.plain ("kind")); };
         p.set ("kind", 2.0f);
@@ -3402,6 +3414,9 @@ int main (int argc, char** argv)
         const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "arrival", testArrival }, { "restore", testRestoring }, { "wait", testWaiting }, { "older", testPreparing }, { "learned", testLearned }, { "told", testTold }, { "undo", testUndo }, { "keys", testKeys }, { "prompt", testPrompt },
                                                             { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased }, { "gone", testGone }, { "multiview", testMultiView }, { "feel", testFeel }, { "pointer", testPointer }, { "lower", testLowerRange }, { "blur", testBlur }, { "clock", testClock },
                                                             { "glass", testGlass }, { "imageinpath", testImageInPath }, { "still", testStillPicture }, { "limit", testPictureLimit }, { "freesize", testFreeSize } };
+        juce::StringArray there;
+        for (const auto& part : parts) there.add (part.first);
+        if (! st::partsExist (only, there)) std::_Exit (2);
         for (const auto& [name, test] : parts)
             if (only.isEmpty() || only.contains (name)) test();
     }

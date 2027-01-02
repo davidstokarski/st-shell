@@ -317,6 +317,11 @@ int main (int argc, char** argv)
     const bool sound = ! args.contains ("--speed"), speed = ! args.contains ("--sound");
     const int reps = juce::jmax (1, after ("--reps").isEmpty() ? 5 : after ("--reps").getIntValue());
     const auto only = after ("--only");
+    if (const auto all = scenarios(); only.isNotEmpty() && std::none_of (all.begin(), all.end(), [&] (const auto& s) { return s.name.contains (only); }))
+    {
+        std::cout << "no scenario with \"" << only << "\" in its name; \"list\" names them\n";
+        return 2;
+    }
     settle = after ("--settle").getDoubleValue() * 0.001;
     nudge = args.contains ("--nudge");
     pinned.addTokens (after ("--pin"), ",", "");

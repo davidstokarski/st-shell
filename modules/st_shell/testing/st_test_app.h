@@ -4,6 +4,7 @@
 //   juce::JUCEApplicationBase::createInstance = &createMyApp;
 //   return st::runTestApp (argc, argv);
 #include <juce_events/juce_events.h>
+#include <cstdio>
 
 #if JUCE_MAC
  #include <CoreFoundation/CoreFoundation.h>
@@ -31,6 +32,19 @@ inline int runTestApp (int argc, char** argv)
    #else
     return juce::JUCEApplicationBase::main (argc, (const char**) argv);
    #endif
+}
+
+/** For a list of parts on the command line: false if one of them isn't there, after printing what there is. The program then ends
+    with an error, or a mistyped name would pass with nothing checked. */
+inline bool partsExist (const juce::StringArray& wanted, const juce::StringArray& there)
+{
+    for (const auto& name : wanted)
+        if (! there.contains (name))
+        {
+            std::printf ("no part \"%s\"; there are: %s\n", name.toRawUTF8(), there.joinIntoString (" ").toRawUTF8());
+            return false;
+        }
+    return true;
 }
 
 /** How much longer than on a computer with a screen a frame may take: GitHub's machines have no graphics card. */
