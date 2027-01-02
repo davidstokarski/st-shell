@@ -1759,6 +1759,18 @@ void testUndo()
     click (gain, gain.getDialBounds().getCentre(), reset);
     p.undoLastStep();
     check (near (p.plain ("time"), 1500.0f, 0.1f) && near (p.plain ("gain"), -20.0f), "a value the host had changed before stays (" + juce::String (p.plain ("time")) + ")");
+    {
+        // the text stands in the middle of its field, whatever the height
+        juce::Component owner;
+        owner.setSize (200, 100);
+        for (const int height : { 16, 20, 24 })
+        {
+            st::ValueEntry entry;
+            auto& field = entry.open (owner, { 20, 20, 76, height }, "-24.0 dB", [] (const juce::String&) {});
+            const auto text = field.getTextBounds ({ 0, field.getTotalNumChars() }).getBounds();
+            check (std::abs (text.getCentreY() - height / 2) <= 1, "typed in the middle of a field " + juce::String (height) + " high (" + juce::String (text.getCentreY()) + ")");
+        }
+    }
     testRedo();
     testListClosed();
 }

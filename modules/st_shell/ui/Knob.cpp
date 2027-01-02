@@ -66,6 +66,7 @@ juce::TextEditor& ValueEntry::open (juce::Component& owner, juce::Rectangle<int>
     owner.addAndMakeVisible (ed);
     ed.setBounds (area);
     ed.setJustification (juce::Justification::centred);
+    ed.setIndents (ed.getLeftIndent(), 0);              // (the usual 4 at the top would push the text 2 below the middle)
     ed.setFont (fonts::semibold (juce::jmin (12.0f, (float) area.getHeight() * 0.66f)));
     ed.setText (text, false);
     ed.selectAll();
