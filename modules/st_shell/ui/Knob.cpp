@@ -123,13 +123,14 @@ bool gesture::set (juce::RangedAudioParameter& p, juce::ParameterAttachment& a, 
     return true;
 }
 
-void gesture::nameStep (juce::RangedAudioParameter& p, juce::UndoManager* undo)
+void gesture::nameStep (juce::RangedAudioParameter& p, juce::UndoManager* undo, juce::RangedAudioParameter* shown)
 {
     if (undo == nullptr) return;
     StateUndoManager::takeValuesOf (undo);
     if (dynamic_cast<StateUndoManager*> (undo) != nullptr && undo->getNumActionsInCurrentTransaction() == 0) return;      // a click that changed nothing
-    auto value = p.getCurrentValueAsText();
-    if (const auto label = p.getLabel(); label.isNotEmpty() && ! value.endsWith (label)) value << " " << label;
+    const auto& of = shown != nullptr ? *shown : p;
+    auto value = of.getCurrentValueAsText();
+    if (const auto label = of.getLabel(); label.isNotEmpty() && ! value.endsWith (label)) value << " " << label;
     undo->setCurrentTransactionName (p.getName (48) + "  " + value);
 }
 
@@ -148,7 +149,7 @@ ParameterControl::ParameterControl (juce::RangedAudioParameter& p, juce::UndoMan
 
 void ParameterControl::beginEdit()
 {
-    wheelTurn = nullptr;
+    WheelTurn::endAny();
     if (! gestureActive)
     {
         ValueEntry::closeAny (this);
@@ -174,9 +175,14 @@ void ParameterControl::endEdit()
 
 void ParameterControl::setNormalisedAsGesture (float n)
 {
-    wheelTurn = nullptr;
+    WheelTurn::endAny();
     ValueEntry::closeAny (this);
     gesture::set (param, attachment, undo, n);
+}
+
+bool ParameterControl::turnWheel (juce::RangedAudioParameter& p, const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    return ! gestureActive && wheelTurn.turn (p, undo, e, w);
 }
 
 void ParameterControl::nameUndoStep() { nameUndoStep (param); }
@@ -247,6 +253,7 @@ Knob::~Knob()
 {
     liveClock.reset();
     endEdit();
+    endBoth();
 }
 
 void Knob::setModulationSource (std::function<ModulationDisplay()> fn)
@@ -392,10 +399,117 @@ void Knob::updateLive()
 
 juce::String Knob::getValueText() const
 {
-    const float plain = param.convertFrom0to1 (normValue);
-    if (valueToText) return valueToText (plain);
-    return param.getText (normValue, 32) + (param.getLabel().isNotEmpty() && ! param.getText (normValue, 32).endsWith (param.getLabel())
-                                              ? " " + param.getLabel() : juce::String());
+    if (valueToText) return valueToText (getPlainValue());
+    const auto& p = paramInUse();
+    const auto text = p.getText (inLowerRange() ? p.getValue() : normValue, 32);
+    return text + (p.getLabel().isNotEmpty() && ! text.endsWith (p.getLabel()) ? " " + p.getLabel() : juce::String());
+}
+
+//==============================================================================
+void Knob::setLowerRange (juce::RangedAudioParameter* low, float share)
+{
+    endBoth();
+    lowerAttachment.reset();
+    lowerParam = low;
+    lowerShare = low != nullptr ? juce::jlimit (0.02f, 0.5f, share) : 0.0f;
+    if (low != nullptr) lowerAttachment = std::make_unique<juce::ParameterAttachment> (*low, [this] (float) { valueChanged(); });
+    valueChanged();
+}
+
+bool Knob::inLowerRange() const { return lowerParam != nullptr && params::isInLowerRange (param, *lowerParam); }
+
+float Knob::getPlainValue() const { return lowerParam != nullptr ? params::joinedValue (param, *lowerParam) : param.convertFrom0to1 (normValue); }
+
+float Knob::getDialPosition() const { return inLowerRange() ? lowerShare * lowerParam->getValue() : dialPositionOf (normValue); }
+
+std::pair<float, float> Knob::bothAt (float n) const
+{
+    if (n < lowerShare) return { 0.0f, n / lowerShare };
+    return { (n - lowerShare) / (1.0f - lowerShare), 1.0f };
+}
+
+void Knob::beginBoth()
+{
+    WheelTurn::endAny();
+    ValueEntry::closeAny (this);
+    StateUndoManager::takeValuesOf (undo);
+    if (undo != nullptr) undo->beginNewTransaction();
+    (inLowerRange() ? lowerHeld : mainHeld) = true;
+    paramInUse().beginChangeGesture();
+}
+
+/** Inside a gesture; the host hears of one only for a parameter that changes. */
+void Knob::setBoth (std::pair<float, float> to)
+{
+    auto set = [] (juce::RangedAudioParameter& p, bool& held, float n)
+    {
+        n = p.convertTo0to1 (p.convertFrom0to1 (n));
+        if (juce::approximatelyEqual (n, p.getValue())) return;
+        if (! std::exchange (held, true)) p.beginChangeGesture();
+        p.setValueNotifyingHost (n);
+    };
+    // through the joint in order, so that the value of both never jumps: up, the lower one is full before the main one leaves its minimum
+    const bool up = to.first > 0.0f;
+    if (up) set (*lowerParam, lowerHeld, to.second);
+    set (param, mainHeld, to.first);
+    if (! up) set (*lowerParam, lowerHeld, to.second);
+}
+
+void Knob::endBoth()
+{
+    if (! mainHeld && ! lowerHeld) return;
+    if (std::exchange (mainHeld, false)) param.endChangeGesture();
+    if (std::exchange (lowerHeld, false)) lowerParam->endChangeGesture();
+    gesture::nameStep (param, undo, &paramInUse());
+}
+
+void Knob::setBothAsGesture (std::pair<float, float> to)
+{
+    WheelTurn::endAny();
+    ValueEntry::closeAny (this);
+    StateUndoManager::takeValuesOf (undo);
+    if (undo != nullptr) undo->beginNewTransaction();
+    setBoth (to);
+    endBoth();
+}
+
+/** The wheel over both: as WheelTurn::turnBy, along the whole travel. */
+void Knob::turnBoth (float steps)
+{
+    if (juce::exactlyEqual (steps, 0.0f)) return;
+    ValueEntry::closeAny();
+    auto rounded = [this] (float n)
+    {
+        const auto to = bothAt (n);
+        const float main = param.convertTo0to1 (param.convertFrom0to1 (to.first)), low = lowerParam->convertTo0to1 (lowerParam->convertFrom0to1 (to.second));
+        return main < 1.0e-6f && low < 1.0f - 1.0e-6f ? lowerShare * low : dialPositionOf (main);
+    };
+    const float now = getDialPosition();
+    const bool first = wheelTurn.begins (this);
+    if (first || std::abs (rounded (wheelAt) - now) > 1.0e-5f) wheelAt = now;      // moved by something else
+    if (first)
+    {
+        StateUndoManager::takeValuesOf (undo);
+        if (undo != nullptr) undo->beginNewTransaction();
+    }
+    wheelAt = juce::jlimit (0.0f, 1.0f, wheelAt + steps * feel::wheelStep);
+    if (feel::isNotch (steps) && std::abs (rounded (wheelAt) - now) < 1.0e-6f)
+    {
+        // a notch always changes something: the next step of the one it is about to move
+        const bool up = steps > 0.0f, low = up ? inLowerRange() : normValue < 1.0e-6f;
+        const float n = feel::nextValue (low ? *lowerParam : param, low ? lowerParam->getValue() : normValue, up);
+        wheelAt = low ? lowerShare * n : dialPositionOf (n);
+    }
+    setBoth (bothAt (wheelAt));
+    endBoth();
+}
+
+void Knob::resetToDefault()
+{
+    if (lowerParam == nullptr) { ParameterControl::resetToDefault(); return; }
+    if (getResetValue == nullptr) { setBothAsGesture ({ param.getDefaultValue(), lowerParam->getDefaultValue() }); return; }
+    const float plain = getResetValue();
+    setBothAsGesture ({ param.convertTo0to1 (plain), plain < param.getNormalisableRange().start ? lowerParam->convertTo0to1 (plain) : 1.0f });
 }
 
 float Knob::getCaptionHeight() const noexcept
@@ -503,7 +617,7 @@ void Knob::paintFlat (juce::Graphics& g, const Geometry& gm, float valueA, bool 
         auto angleFor = [&] (float off)
         {
             const auto& r = param.getNormalisableRange();
-            return startA + (endA - startA) * param.convertTo0to1 (juce::jlimit (r.start, r.end, plain + off));
+            return startA + (endA - startA) * dialPositionOf (param.convertTo0to1 (juce::jlimit (r.start, r.end, plain + off)));
         };
         const float rr = (discR + outerR) * 0.5f;
         const float rw = juce::jmax (3.0f, outerR - discR - 2.0f);
@@ -569,7 +683,7 @@ void Knob::paintGlass (juce::Graphics& g, const Geometry& gm, float valueA, bool
             auto angleFor = [&] (float off)
             {
                 const auto& r = param.getNormalisableRange();
-                return startA + (endA - startA) * param.convertTo0to1 (juce::jlimit (r.start, r.end, plain + off));
+                return startA + (endA - startA) * dialPositionOf (param.convertTo0to1 (juce::jlimit (r.start, r.end, plain + off)));
             };
             const float rr = (discR + outerR) * 0.5f, rw = juce::jmax (2.5f, (outerR - discR) * 0.54f);
             const float aEnd = angleFor (rimParam->convertFrom0to1 (rimNorm));
@@ -641,7 +755,7 @@ juce::Range<float> Knob::captionSplit() const
 void Knob::setRimAsGesture (float n)
 {
     if (! hasRimControl()) return;
-    wheelTurn = nullptr;
+    WheelTurn::endAny();
     ValueEntry::closeAny (this);
     gesture::set (*rimParam, *rimAttachment, undo, n);
 }
@@ -669,7 +783,7 @@ void Knob::paintDial (juce::Graphics& g, const Geometry& gm, float)
     const auto zone = dragging ? dragZone : hoverZone;
     const bool live = enabled && (hovering || dragging);
     const bool overRim = live && zone == Zone::rim, overFace = live && zone == Zone::value;
-    const float valueA = dialTravel * (2.0f * normValue - 1.0f);
+    const float valueA = dialTravel * (2.0f * getDialPosition() - 1.0f);
     const float rimA = rimParam != nullptr ? rimAngle (rimNorm) : 0.0f;
 
     auto circle = [centre] (float r) { return juce::Rectangle<float> (2.0f * r, 2.0f * r).withCentre (centre); };
@@ -806,7 +920,7 @@ void Knob::paintDial (juce::Graphics& g, const Geometry& gm, float)
     if (rimBinding.display && rimModState.active)
         modArc (rimModState, gm.rimModR, live && zone == Zone::rimModDepth, [this] (float n) { return rimAngle (n); });
     if (modSource && modState.active)
-        modArc (modState, gm.modR, live && zone == Zone::modDepth, [] (float n) { return dialTravel * (2.0f * juce::jlimit (0.0f, 1.0f, n) - 1.0f); });
+        modArc (modState, gm.modR, live && zone == Zone::modDepth, [this] (float n) { return dialTravel * (2.0f * dialPositionOf (juce::jlimit (0.0f, 1.0f, n)) - 1.0f); });
 }
 
 void Knob::drawCaptionValue (juce::Graphics& g, const juce::String& text, juce::Colour c)
@@ -936,7 +1050,7 @@ void Knob::paint (juce::Graphics& g)
     const float R = gm.R;
 
     constexpr float startA = -2.45f, endA = 2.45f;   // radians from 12 o'clock
-    const float valueA = startA + (endA - startA) * normValue;
+    const float valueA = startA + (endA - startA) * getDialPosition();
 
     const float modW = gm.modW;
     const float outerR = gm.outerR;
@@ -1003,7 +1117,7 @@ void Knob::paint (juce::Graphics& g)
             auto angleFor = [&] (float off)
             {
                 const auto& r = param.getNormalisableRange();
-                return startA + (endA - startA) * param.convertTo0to1 (juce::jlimit (r.start, r.end, plain + off));
+                return startA + (endA - startA) * dialPositionOf (param.convertTo0to1 (juce::jlimit (r.start, r.end, plain + off)));
             };
             const float aEnd = angleFor (offset);
             if (std::abs (aEnd - valueA) > 0.005f)
@@ -1126,7 +1240,7 @@ void Knob::paint (juce::Graphics& g)
             auto angleFor = [&] (float off)
             {
                 const auto& r = param.getNormalisableRange();
-                return startA + (endA - startA) * param.convertTo0to1 (juce::jlimit (r.start, r.end, plain + off));
+                return startA + (endA - startA) * dialPositionOf (param.convertTo0to1 (juce::jlimit (r.start, r.end, plain + off)));
             };
             const float rr = discR + rimW * 0.5f;
             const float rw = juce::jmax (3.0f, rimW * 0.72f);
@@ -1177,8 +1291,8 @@ void Knob::paint (juce::Graphics& g)
     {
         const auto mc = modState.colour.isTransparent() ? t.modulation : modState.colour;
         const float mr = R - modW * 0.5f - 0.5f;
-        const float a0 = startA + (endA - startA) * juce::jlimit (0.0f, 1.0f, juce::jmin (modState.lo, modState.hi));
-        const float a1 = startA + (endA - startA) * juce::jlimit (0.0f, 1.0f, juce::jmax (modState.lo, modState.hi));
+        const float a0 = startA + (endA - startA) * dialPositionOf (juce::jlimit (0.0f, 1.0f, juce::jmin (modState.lo, modState.hi)));
+        const float a1 = startA + (endA - startA) * dialPositionOf (juce::jlimit (0.0f, 1.0f, juce::jmax (modState.lo, modState.hi)));
 
         juce::Path arc;
         arc.addCentredArc (centre.x, centre.y, mr, mr, 0.0f, a0, a1 + 0.0001f, true);
@@ -1193,7 +1307,7 @@ void Knob::paint (juce::Graphics& g)
         g.setColour (mc);
         g.strokePath (arc, juce::PathStrokeType (modW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-        const float ca = startA + (endA - startA) * juce::jlimit (0.0f, 1.0f, modState.current);
+        const float ca = startA + (endA - startA) * dialPositionOf (juce::jlimit (0.0f, 1.0f, modState.current));
         g.setColour (juce::Colours::white);
         g.fillEllipse (juce::Rectangle<float> (modW * 1.3f, modW * 1.3f).withCentre (centre.getPointOnCircumference (mr, ca)));
     }
@@ -1254,7 +1368,7 @@ void Knob::mouseDown (const juce::MouseEvent& e)
 {
     // what was typed in a field comes before this gesture (the third click of a triple click leaves it open)
     if (e.getNumberOfClicks() < 3) ValueEntry::closeAny();
-    wheelTurn = nullptr;
+    WheelTurn::endAny();
 
     const auto zone = zoneAt (e.position);
     if (isRimZone (zone))
@@ -1307,11 +1421,15 @@ void Knob::mouseDown (const juce::MouseEvent& e)
     }
 
     dragging = true;
-    lastDragPos = e.position;
     dragZone = hoverZone = zone;
 
+    float from = 0.0f, pixels = feel::travel;
     if (dragZone == Zone::rim && rimAttachment != nullptr)
+    {
         gesture::begin (*rimAttachment, undo);
+        from = rimNorm;
+        pixels = feel::pixelsFor (*rimParam);
+    }
     else if (dragZone == Zone::modDepth)
     {
         if (onModulationDepthBegin) onModulationDepthBegin();
@@ -1321,9 +1439,14 @@ void Knob::mouseDown (const juce::MouseEvent& e)
         if (rimBinding.depthBegin) rimBinding.depthBegin();
     }
     else
-        beginEdit();
+    {
+        if (lowerParam != nullptr) beginBoth();
+        else beginEdit();
+        from = getDialPosition();
+        pixels = feel::pixelsFor (param);
+    }
 
-    if (getPeer() != nullptr) e.source.enableUnboundedMouseMovement (true, false);   // not when rendered off screen (multiview modules)
+    drag.begin (*this, e, from, pixels);
     repaint();
 }
 
@@ -1331,19 +1454,12 @@ void Knob::mouseDrag (const juce::MouseEvent& e)
 {
     if (! dragging) return;
 
-    const auto delta = e.position - lastDragPos;
-    lastDragPos = e.position;
-
-    const float pixelsForFull = e.mods.isShiftDown() ? 1600.0f : 240.0f;
-    const float d = (-delta.y + delta.x * 0.35f) / pixelsForFull;
-    if (d == 0.0f) return;
+    const float to = drag.move (e), d = drag.getLastStep();
+    if (juce::exactlyEqual (d, 0.0f)) return;
     valueEntry = {};                                          // left open by the third press of a triple click: the drag counts
 
     if (dragZone == Zone::rim && rimAttachment != nullptr)
-    {
-        rimNorm = juce::jlimit (0.0f, 1.0f, rimNorm + d);
-        rimAttachment->setValueAsPartOfGesture (rimParam->convertFrom0to1 (rimNorm));
-    }
+        rimAttachment->setValueAsPartOfGesture (rimParam->convertFrom0to1 (to));
     else if (dragZone == Zone::modDepth)
     {
         if (onModulationDepthDrag) onModulationDepthDrag (d);
@@ -1352,11 +1468,10 @@ void Knob::mouseDrag (const juce::MouseEvent& e)
     {
         if (rimBinding.depthDrag) rimBinding.depthDrag (d);
     }
+    else if (lowerParam != nullptr)
+        setBoth (bothAt (to));
     else
-    {
-        normValue = juce::jlimit (0.0f, 1.0f, normValue + d);
-        setNormalisedDuringEdit (normValue);
-    }
+        setNormalisedDuringEdit (to);
     repaint();
 }
 
@@ -1372,12 +1487,14 @@ void Knob::mouseUp (const juce::MouseEvent& e)
         if (onModulationDepthEnd) onModulationDepthEnd();
     }
     else if (dragZone == Zone::rimModDepth) {}
+    else if (lowerParam != nullptr)
+        endBoth();
     else
         endEdit();
 
     dragZone = Zone::value;
-    if (getPeer() != nullptr) e.source.enableUnboundedMouseMovement (false, true);
     repaint();
+    drag.end (e);
 }
 
 void Knob::mouseDoubleClick (const juce::MouseEvent& e)
@@ -1409,42 +1526,11 @@ void Knob::mouseDoubleClick (const juce::MouseEvent& e)
 
 void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    const float step = (e.mods.isShiftDown() ? 0.002f : 0.02f) * (w.isReversed ? -1.0f : 1.0f);
-    const float dy = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX;
-    if (dy == 0.0f) return;
-    ValueEntry::closeAny();
-
-    if (isDial() && isRimZone (zoneAt (e.position)))
-    {
-        setRimAsGesture (rimNorm + step * (dy > 0 ? 1.0f : -1.0f) * juce::jmin (4.0f, 1.0f + std::abs (dy) * 4.0f));
-        return;
-    }
-
-    const int steps = param.getNumSteps();
-    if (steps > 1 && steps < 64)
-    {
-        setNormalisedAsGesture (normValue + (dy > 0 ? 1.0f : -1.0f) / (float) (steps - 1));
-        return;
-    }
-    const float n = juce::jlimit (0.0f, 1.0f, normValue + step * (dy > 0 ? 1.0f : -1.0f) * juce::jmin (4.0f, 1.0f + std::abs (dy) * 4.0f));
-    if (juce::exactlyEqual (n, normValue)) return;
-
-    // one turn of the wheel is one undo step, however many events it sends, until another control is used
-    const double now = juce::Time::getMillisecondCounterHiRes();
-    const bool sameTurn = wheelTurn == this && now - lastWheel < 600.0;
-    lastWheel = now;
-    if (! sameTurn)
-    {
-        StateUndoManager::takeValuesOf (undo);
-        if (undo != nullptr) undo->beginNewTransaction();     // also when this first event is too small to change anything
-        setNormalisedAsGesture (n);
-        wheelTurn = this;
-        return;
-    }
-    param.beginChangeGesture();
-    setNormalisedDuringEdit (n);
-    param.endChangeGesture();
-    nameUndoStep();
+    const auto zone = zoneAt (e.position);
+    if (dragging) return;
+    if (hasRimControl() && (zone == Zone::rim || zone == Zone::rimModDepth)) turnWheel (*rimParam, e, w);
+    else if (lowerParam != nullptr) turnBoth (feel::wheelSteps (e, w));
+    else turnWheel (param, e, w);
 }
 
 void Knob::showTextEntry() { openTextEntry (false); }
@@ -1454,9 +1540,16 @@ void Knob::openTextEntry (bool forRim)
     const bool rim = forRim && hasRimControl();
     const auto area = getLocalBounds().toFloat().removeFromBottom (size == Size::small ? 16.0f : 20.0f).toNearestInt();
     auto& ed = valueEntry.open (*this, area.withSizeKeepingCentre (juce::jmax (56, getWidth() - 4), area.getHeight()),
-                                rim ? rimParam->getText (rimNorm, 32) : param.getText (normValue, 32), [this, rim] (const juce::String& text)
+                                rim ? rimParam->getText (rimNorm, 32) : paramInUse().getText (paramInUse().getValue(), 32), [this, rim] (const juce::String& text)
     {
         if (rim && ! hasRimControl()) return;
+        if (! rim && lowerParam != nullptr)
+        {
+            // what is at or below the main one's minimum is the lower one's to read
+            const auto main = params::readValue (param, text), lower = params::readValue (*lowerParam, text);
+            if (main.has_value() || lower.has_value()) setBothAsGesture ({ main.value_or (0.0f), main.value_or (0.0f) > 0.0f ? 1.0f : lower.value_or (1.0f) });
+            return;
+        }
         if (const auto v = params::readValue (rim ? *rimParam : param, text))
         {
             if (rim) setRimAsGesture (*v);

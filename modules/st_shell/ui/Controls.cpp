@@ -374,10 +374,9 @@ void Dropdown::mouseDown (const juce::MouseEvent& e)
                         });
 }
 
-void Dropdown::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
+void Dropdown::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    const float d = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX;
-    if (std::abs (d) > 0.01f) step (d > 0 ? -1 : 1);
+    wheelTurn.turnBy (param, undo, -feel::wheelSteps (e, w));     // up = to the entry above
 }
 
 //==============================================================================
@@ -391,7 +390,7 @@ void NumberBox::paint (juce::Graphics& g)
 {
     const auto& t = Theme::get();
     auto r = getLocalBounds().toFloat().reduced (0.5f);
-    const bool over = isMouseOver() || dragging;
+    const bool over = isMouseOver() || drag.isActive();
     paintModulation (g);
 
     if (flat)
@@ -411,7 +410,7 @@ void NumberBox::paint (juce::Graphics& g)
 
     g.setColour (over ? t.bg4 : t.bg3);
     g.fillRoundedRectangle (r, t.radiusSmall + 1.0f);
-    g.setColour (dragging ? accent.withAlpha (0.6f) : t.stroke);
+    g.setColour (drag.isActive() ? accent.withAlpha (0.6f) : t.stroke);
     g.drawRoundedRectangle (r, t.radiusSmall + 1.0f, 1.0f);
 
     auto content = r.reduced (8.0f, 0.0f);
@@ -446,10 +445,8 @@ void NumberBox::mouseDown (const juce::MouseEvent& e)
         repaint();
         return;
     }
-    dragging = true;
-    lastY = e.position.y;
     beginEdit();
-    if (getPeer() != nullptr) e.source.enableUnboundedMouseMovement (true, false);   // not when rendered off screen (multiview modules)
+    drag.begin (*this, e, normValue, feel::pixelsFor (param));
 }
 
 void NumberBox::mouseDrag (const juce::MouseEvent& e)
@@ -461,24 +458,24 @@ void NumberBox::mouseDrag (const juce::MouseEvent& e)
         updateModulation();
         return;
     }
-    if (! dragging) return;
-    const float dy = lastY - e.position.y;
-    lastY = e.position.y;
-    if (dy != 0.0f && valueEntry.isOpen()) valueEntry = {};    // left open by the third press of a triple click: the drag counts
-    normValue = juce::jlimit (0.0f, 1.0f, normValue + dy / (e.mods.isShiftDown() ? 1500.0f : 220.0f));
-    setNormalisedDuringEdit (normValue);
+    if (! drag.isActive()) return;
+    const float to = drag.move (e);
+    if (juce::exactlyEqual (drag.getLastStep(), 0.0f)) return;
+    valueEntry = {};                                           // left open by the third press of a triple click: the drag counts
+    setNormalisedDuringEdit (to);
     repaint();
 }
 
 void NumberBox::mouseUp (const juce::MouseEvent& e)
 {
     if (depthDrag.isActive()) { depthDrag.end (e); mouseMove (e); repaint(); return; }
-    if (! dragging) return;
-    dragging = false;
+    if (! drag.isActive()) return;
     endEdit();
-    if (getPeer() != nullptr) e.source.enableUnboundedMouseMovement (false, true);
     repaint();
+    drag.end (e);
 }
+
+void NumberBox::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) { turnWheel (param, e, w); }
 
 void NumberBox::mouseDoubleClick (const juce::MouseEvent& e)
 {
@@ -720,14 +717,14 @@ void Fader::paint (juce::Graphics& g)
     }
 
     if (t.isSilk())
-        paint::silkCap (g, getCapBounds().withSizeKeepingCentre (juce::jmin (22.0f, getCapBounds().getWidth()), 8.0f), isMouseOver() || dragging);
+        paint::silkCap (g, getCapBounds().withSizeKeepingCentre (juce::jmin (22.0f, getCapBounds().getWidth()), 8.0f), isMouseOver() || drag.isActive());
     else
-        paint::pillHandle (g, getCapBounds(), isMouseOver() || dragging, dragging);
+        paint::pillHandle (g, getCapBounds(), isMouseOver() || drag.isActive(), drag.isActive());
 
     if (caption.isNotEmpty())
     {
         auto cap = getLocalBounds().toFloat().removeFromBottom (14.0f);
-        if (dragging || isMouseOver())
+        if (drag.isActive() || isMouseOver())
         {
             g.setColour (t.text);
             g.setFont (fonts::semibold (10.0f));
@@ -749,30 +746,27 @@ void Fader::mouseDown (const juce::MouseEvent& e)
         else showTextEntry();
         return;
     }
-    dragging = true;
-    lastY = e.position.y;
     beginEdit();
+    drag.begin (*this, e, normValue, feel::pixelsFor (param));
     repaint();
 }
 
 void Fader::mouseDrag (const juce::MouseEvent& e)
 {
-    if (! dragging) return;
-    const float dy = lastY - e.position.y;
-    lastY = e.position.y;
-    if (dy != 0.0f && valueEntry.isOpen()) valueEntry = {};
-    const float span = juce::jmax (20.0f, getTrack().getHeight());
-    normValue = juce::jlimit (0.0f, 1.0f, normValue + dy / (e.mods.isShiftDown() ? span * 6.0f : span));
-    setNormalisedDuringEdit (normValue);
+    if (! drag.isActive()) return;
+    const float to = drag.move (e);
+    if (juce::exactlyEqual (drag.getLastStep(), 0.0f)) return;
+    valueEntry = {};
+    setNormalisedDuringEdit (to);
     repaint();
 }
 
-void Fader::mouseUp (const juce::MouseEvent&)
+void Fader::mouseUp (const juce::MouseEvent& e)
 {
-    if (! dragging) return;
-    dragging = false;
+    if (! drag.isActive()) return;
     endEdit();
     repaint();
+    drag.end (e);
 }
 
 void Fader::mouseDoubleClick (const juce::MouseEvent& e)
@@ -787,12 +781,7 @@ void Fader::showTextEntry()
     openValueEntry (getLocalBounds().removeFromBottom (16).withSizeKeepingCentre (juce::jmin (getWidth(), 56), 16));
 }
 
-void Fader::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
-{
-    ValueEntry::closeAny();
-    const float d = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX;
-    setNormalisedAsGesture (normValue + d * (e.mods.isShiftDown() ? 0.05f : 0.2f) * (w.isReversed ? -1.0f : 1.0f));
-}
+void Fader::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) { turnWheel (param, e, w); }
 
 //==============================================================================
 FlatButton::FlatButton (const juce::String& text, const juce::String& tip) : juce::Button (text)

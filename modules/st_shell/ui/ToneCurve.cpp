@@ -73,7 +73,6 @@ public:
             return;
         }
 
-        lastY = e.position.y;
         if (onRange (e.position))
         {
             depthDragging = true;
@@ -84,32 +83,32 @@ public:
             dragging = true;
             beginEdit();
         }
+        drag.begin (*this, e, normValue, depthDragging ? feel::travel : feel::pixelsFor (param));
         owner.repaint();
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
         if (! dragging && ! depthDragging) return;
-        const float span = juce::jmax (20.0f, owner.yFor (*this, 0.0f) - owner.yFor (*this, 1.0f));
-        const float d = (lastY - e.position.y) / (e.mods.isShiftDown() ? span * 6.0f : span);
-        lastY = e.position.y;
-        if (! juce::exactlyEqual (d, 0.0f)) owner.textEntry = {};     // left open by the third press of a triple click: the drag counts
+        const float to = drag.move (e), d = drag.getLastStep();
+        if (juce::exactlyEqual (d, 0.0f)) return;
+        owner.textEntry = {};                                         // left open by the third press of a triple click: the drag counts
         if (depthDragging)
         {
             if (binding.depthDrag) binding.depthDrag (d);
             updateLive();
             return;
         }
-        normValue = juce::jlimit (0.0f, 1.0f, normValue + d);
-        setNormalisedDuringEdit (normValue);
+        setNormalisedDuringEdit (to);
         owner.repaint();
     }
 
-    void mouseUp (const juce::MouseEvent&) override
+    void mouseUp (const juce::MouseEvent& e) override
     {
         if (dragging) endEdit();
         dragging = depthDragging = false;
         owner.repaint();
+        drag.end (e);
     }
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
@@ -121,10 +120,7 @@ public:
 
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
     {
-        const float d = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX;
-        if (d == 0.0f) return;
-        ValueEntry::closeAny();
-        setNormalisedAsGesture (normValue + d * (e.mods.isShiftDown() ? 0.05f : 0.2f) * (w.isReversed ? -1.0f : 1.0f));
+        if (! depthDragging) turnWheel (param, e, w);
     }
 
     bool isInterestedInDragSource (const SourceDetails& d) override
@@ -153,7 +149,7 @@ public:
     }
 
 private:
-    float lastY = 0.0f;
+    ValueDrag drag;
 
     bool onRange (juce::Point<float> local) const
     {

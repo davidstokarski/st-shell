@@ -302,7 +302,6 @@ public:
         if (e.getNumberOfClicks() < 3) ValueEntry::closeAny();     // what was typed comes before this gesture
         pressPart = partAt (e.position);
         dragStarted = macroDragging = false;
-        lastY = e.position.y;
 
         if (e.mods.isPopupMenu() || pressPart == Part::name)
         {
@@ -331,14 +330,11 @@ public:
                     return;
                 macroDragging = true;
                 entry = {};                 // left open by the third press of a triple click: the drag counts
+                WheelTurn::endAny();
                 gesture::begin (*attachment, matrix.getUndoManager());
-                lastY = e.position.y;
+                drag.begin (*this, e, macroValue, feel::pixelsFor (*macroParam));
             }
-            const float travel = juce::jmax (30.0f, getTileArea().getHeight() - 12.0f);
-            const float delta = (lastY - e.position.y) / travel * (e.mods.isShiftDown() ? 0.1f : 1.0f);
-            lastY = e.position.y;
-            macroValue = juce::jlimit (0.0f, 1.0f, macroValue + delta);
-            attachment->setValueAsPartOfGesture (macroParam->convertFrom0to1 (macroValue));
+            attachment->setValueAsPartOfGesture (macroParam->convertFrom0to1 (drag.move (e)));
             repaint();
             return;
         }
@@ -371,6 +367,13 @@ public:
                 strip.showPopover (index);
         }
         repaint();
+        drag.end (e);
+    }
+
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+    {
+        if (! isMacro() || attachment == nullptr || partAt (e.position) != Part::tile) { juce::Component::mouseWheelMove (e, w); return; }
+        if (! macroDragging) wheelTurn.turn (*macroParam, matrix.getUndoManager(), e, w);
     }
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
@@ -405,7 +408,8 @@ private:
 
     Part hoverPart = Part::none, pressPart = Part::none;
     bool dragStarted = false, macroDragging = false;
-    float lastY = 0.0f;
+    ValueDrag drag;
+    WheelTurn wheelTurn;
 
     // live display state
     std::array<float, 56> history;

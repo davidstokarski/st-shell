@@ -584,26 +584,26 @@ public:
             return;
         }
         dragging = true;
-        lastX = e.position.x;
+        WheelTurn::endAny();
         if (onDragStart) onDragStart();
+        drag.begin (*this, e, 0.5f + 0.5f * value, feel::travel, ValueDrag::Axis::horizontal);
         repaint();
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
         if (! dragging) return;
-        const float trackW = juce::jmax (40.0f, (float) getWidth() - 44.0f);
-        const float dx = e.position.x - lastX;
-        lastX = e.position.x;
-        if (! juce::exactlyEqual (dx, 0.0f) && entry.isOpen()) entry = {};     // left open by the third press of a triple click: the drag counts
-        const float delta = dx / trackW * 2.0f * (e.mods.isShiftDown() ? 0.1f : 1.0f);
-        set (value + delta);
+        const float to = drag.move (e);
+        if (juce::exactlyEqual (drag.getLastStep(), 0.0f)) return;
+        entry = {};                                                   // left open by the third press of a triple click: the drag counts
+        set (2.0f * to - 1.0f);
     }
 
-    void mouseUp (const juce::MouseEvent&) override
+    void mouseUp (const juce::MouseEvent& e) override
     {
         dragging = false;
         repaint();
+        drag.end (e);
     }
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
@@ -620,23 +620,29 @@ public:
 
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
     {
-        const float dy = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX;
-        if (dy == 0.0f) return;
+        const float steps = feel::wheelSteps (e, w);
+        if (juce::exactlyEqual (steps, 0.0f) || dragging) return;
         ValueEntry::closeAny();
-        if (onDragStart) onDragStart();
-        set (value + (dy > 0.0f ? 1.0f : -1.0f) * (e.mods.isShiftDown() ? 0.002f : 0.01f) * (w.isReversed ? -1.0f : 1.0f));
+        const bool first = wheelTurn.begins (this);
+        if (first && onDragStart) onDragStart();
+        if (first || std::abs (wheelAt - value) > 2.0f * detent) wheelAt = value;      // set by something else
+        wheelAt = juce::jlimit (-1.0f, 1.0f, wheelAt + 2.0f * feel::wheelStep * steps);
+        set (wheelAt);
     }
 
 private:
     juce::Colour colour;
     ValueEntry entry;
-    float value = 0.0f, lastX = 0.0f;
+    static constexpr float detent = 0.002f;      // around zero
+    float value = 0.0f, wheelAt = 0.0f;          // wheelAt: where the wheel is, with the small moves that are still in the detent
+    ValueDrag drag;
+    WheelTurn wheelTurn;
     bool dragging = false, active = true;
 
     void set (float v)
     {
         v = juce::jlimit (-1.0f, 1.0f, v);
-        if (std::abs (v) < 0.004f) v = 0.0f; // detent at zero
+        if (std::abs (v) < detent) v = 0.0f;
         if (juce::exactlyEqual (v, value)) return;
         value = v;
         if (onChange) onChange (value);

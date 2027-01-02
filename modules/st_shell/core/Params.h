@@ -47,6 +47,11 @@ juce::String plainNumbers (const juce::String&, LoneComma = LoneComma::decimal);
     parameter knows ("Off", "-inf", an entry of a list). Reads decimal commas also for parsers that don't. */
 std::optional<float> readValue (const juce::RangedAudioParameter&, const juce::String& typed);
 
+/** The plain value of a parameter that a second one continues below its minimum (Knob::setLowerRange): the second one's while the
+    first is at its minimum and the second below its own maximum, otherwise the first one's. Any thread. */
+float joinedValue (const juce::RangedAudioParameter& main, const juce::RangedAudioParameter& lower) noexcept;
+bool isInLowerRange (const juce::RangedAudioParameter& main, const juce::RangedAudioParameter& lower) noexcept;
+
 /** Attribute presets for juce::AudioParameterFloat */
 juce::AudioParameterFloatAttributes hzAttributes();
 juce::AudioParameterFloatAttributes dbAttributes (int decimals = 1);

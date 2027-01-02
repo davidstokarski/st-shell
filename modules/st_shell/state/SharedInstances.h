@@ -41,8 +41,12 @@ void unlockSharedMutex (SharedMutex&);
 
 /** Mouse events forwarded to a remote view. */
 enum MouseType : int { mouseMove = 0, mouseDown, mouseDrag, mouseUp, mouseExit, mouseDoubleClick, mouseWheel };
-/** Modifier bits for MouseType events. */
-enum ModifierBits : uint32_t { modShift = 1, modCtrl = 2, modAlt = 4, modCmd = 8, modLeft = 16, modRight = 32 };
+/** Modifier bits for MouseType events, and what kind of wheel event it is: a trackpad's, and one that comes after the fingers have
+    left it. (Those two came later: an older plug-in doesn't send them, and doesn't look at them.) */
+enum ModifierBits : uint32_t { modShift = 1, modCtrl = 2, modAlt = 4, modCmd = 8, modLeft = 16, modRight = 32, modSmooth = 64, modInertial = 128 };
+/** What InstanceApi::mouse returns for a press or a drag on a control that wants the pointer held, hidden and brought back (st::HeldPointer).
+    An older plug-in only looks whether it is 0. */
+constexpr int kHoldPointer = 2;
 
 /** Implemented by the binary that owns an instance. */
 struct InstanceApi
@@ -58,7 +62,7 @@ struct InstanceApi
     void (*setViewSize) (uint64_t view, int width, int height);
     /** Renders the view into premultiplied ARGB pixels (pixelW x pixelH = size * scale). 1 = rendered. */
     int (*render) (uint64_t view, uint32_t* pixels, int pixelW, int pixelH, int strideBytes, float scale);
-    /** Forwards a mouse event (view coordinates). Returns 1 if consumed (a wheel the view didn't use returns 0). */
+    /** Forwards a mouse event (view coordinates). Returns 1 (or kHoldPointer) if consumed, 0 for a wheel the view didn't use. */
     int (*mouse) (uint64_t view, int type, float x, float y, uint32_t mods, float wheelX, float wheelY, int clicks);
 
     // Appended later, so an owner built before them doesn't have them: only through supportsCards (api).
