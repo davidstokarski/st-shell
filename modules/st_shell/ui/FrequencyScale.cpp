@@ -819,7 +819,7 @@ void FrequencyScale::mouseUp (const juce::MouseEvent&)
 
 void FrequencyScale::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (! e.mods.isPopupMenu()) showEntry (zoneAt (e.position));
+    if (! e.mods.isAnyModifierKeyDown() && ! e.mods.isPopupMenu()) showEntry (zoneAt (e.position));
 }
 
 void FrequencyScale::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)

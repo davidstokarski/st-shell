@@ -106,6 +106,13 @@ Values and names: `fonts::medium` 11–14 px. Never use the system font directly
   - while a knob, number or slider turns, the pointer is hidden, and afterwards it is back where the drag began.
 - Display: handles lie under the pointer and stay there (1:1, visible pointer; only Shift slows them down). Drag them vertically (ST Sat:
   band level), crossovers horizontally, double-click empty space to add.
+- A handle or line in a display answers like a knob: double-click types its value (in place, `ValueEntry`), cmd-click or alt-click resets
+  it, right-click opens the parameter's menu (`st::showParameterMenu`), the wheel turns it. A threshold line can be taken anywhere along it.
+  Exceptions: in an EQ alt-click on a dot bypasses the band, shift-cmd-click inverts its gain, and where several bands can be selected
+  cmd-click selects. A handle that moves in two directions has nothing to type: there a double-click resets.
+- A menu whose choice changes the latency ignores the wheel (`Dropdown::setTakesWheel (false)`), and switches never answer to it.
+- **Delta**: a click switches it, press and hold listens while held (`ToggleChip::setPressAndHold`). Presets and A/B leave Delta and Bypass
+  as they are.
 - Esc / × / click-outside closes popovers. Cmd-Z / Cmd-Shift-Z undo/redo everywhere.
 - Tooltips on everything non-obvious (one plain sentence).
 

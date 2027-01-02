@@ -216,18 +216,24 @@ void ParameterControl::showContextMenu (std::function<void (juce::PopupMenu&)> a
 void ParameterControl::showContextMenuFor (juce::RangedAudioParameter& p, std::function<void (juce::PopupMenu&)> addOwnItems,
                                            std::function<void (juce::PopupMenu&)> extend, std::function<void()> reset)
 {
+    showParameterMenu (*this, p, std::move (reset), [&] (juce::PopupMenu& menu)
+    {
+        if (addOwnItems) addOwnItems (menu);
+        if (extend) extend (menu);
+    });
+}
+
+void showParameterMenu (juce::Component& over, juce::RangedAudioParameter& p, std::function<void()> reset, const std::function<void (juce::PopupMenu&)>& addItems)
+{
     juce::PopupMenu menu;
     menu.addSectionHeader (p.getName (64));
-
-    if (addOwnItems) addOwnItems (menu);
-    if (extend) extend (menu);
-
-    menu.addItem ("Reset to default", [safe = juce::Component::SafePointer<ParameterControl> (this), reset]
+    if (addItems) addItems (menu);
+    menu.addItem ("Reset to default", [safe = juce::Component::SafePointer<juce::Component> (&over), reset]
     {
         if (safe != nullptr && reset) reset();
     });
 
-    if (auto* editor = findParentComponentOfClass<juce::AudioProcessorEditor>())
+    if (auto* editor = over.findParentComponentOfClass<juce::AudioProcessorEditor>())
     {
         if (auto* ctx = editor->getHostContext())
         {
@@ -243,7 +249,7 @@ void ParameterControl::showContextMenuFor (juce::RangedAudioParameter& p, std::f
         }
     }
 
-    ::st::showMenu (menu, this, {}, true);
+    showMenu (menu, &over, {}, true);
 }
 
 //==============================================================================
@@ -1510,7 +1516,7 @@ void Knob::mouseUp (const juce::MouseEvent& e)
 
 void Knob::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (e.mods.isPopupMenu()) return;
+    if (e.mods.isAnyModifierKeyDown() || e.mods.isPopupMenu()) return;
 
     if (isDial() && hasRimControl())
     {

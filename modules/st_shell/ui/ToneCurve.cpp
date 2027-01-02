@@ -113,7 +113,7 @@ public:
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
-        if (e.mods.isPopupMenu() || onRange (e.position)) return;
+        if (e.mods.isAnyModifierKeyDown() || e.mods.isPopupMenu() || onRange (e.position)) return;
         if (Knob::doubleClickEntersValue()) owner.showTextEntry (index);
         else resetToDefault();
     }

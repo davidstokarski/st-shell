@@ -127,7 +127,11 @@ void UndoHistoryList::mouseDown (const juce::MouseEvent& e)
 
 void UndoHistoryList::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
 {
-    const int s = juce::jlimit (0, juce::jmax (0, (int) rows.size() - maxRows), scroll - (w.deltaY > 0 ? 1 : (w.deltaY < 0 ? -1 : 0)));
+    // a row per notch; on a trackpad it goes along with the fingers (512 points = 1)
+    scrolled += w.isSmooth ? w.deltaY * 512.0f / (float) rowHeight : w.deltaY > 0.0f ? 1.0f : w.deltaY < 0.0f ? -1.0f : 0.0f;
+    const int by = (int) scrolled;
+    scrolled -= (float) by;
+    const int s = juce::jlimit (0, juce::jmax (0, (int) rows.size() - maxRows), scroll - by);
     if (s != scroll) { scroll = s; repaint(); }
 }
 

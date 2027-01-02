@@ -391,6 +391,7 @@ void Dropdown::mouseDown (const juce::MouseEvent& e)
 
 void Dropdown::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
+    if (! wheel) return;
     const float steps = -feel::wheelSteps (e, w);                 // up = to the entry above
     if (list.size <= 0) { wheelTurn.turnBy (param, undo, steps); return; }
     if (const int by = wheelTurn.entries (this, steps); by != 0)

@@ -1629,6 +1629,26 @@ void testListClosed()
     list->mouseDown (st::testing::mouseEvent (*list, at));
     check (jumped == -2 && near (p.plain ("gain"), -3.0f), "a click into the list goes there (" + juce::String (jumped) + ", " + juce::String (p.plain ("gain")) + ")");
     check (place == gone, "a list that was closed meanwhile isn't touched any more");
+
+    // the wheel: a row per notch, and a trackpad goes along with the fingers
+    Plugin many;
+    many.settle();
+    for (int i = 0; i < 30; ++i) { many.undoManager.beginNewTransaction ("Gain"); many.set ("gain", -0.1f * (float) (i + 1)); many.apvts.copyState(); }
+    auto top = [&many, size] (const std::function<void (List&)>& scroll)
+    {
+        List l (many.undoManager, {});
+        l.setKeepOpen (true);
+        const auto all = l.getIdealSize();
+        l.setBounds (0, 0, all.x, all.y);
+        int steps = 0;
+        l.onJump = [&steps] (int s) { steps = s; };
+        scroll (l);
+        l.mouseDown (st::testing::mouseEvent (l, { (float) size.x / 2.0f, (float) (List::margin + 6 + 2 * List::rowHeight + List::rowHeight / 2) }));
+        return steps;
+    };
+    auto wheel = [] (List& l, float dy, bool smooth, int times) { while (times-- > 0) l.mouseWheelMove (st::testing::mouseEvent (l, { 60.0f, 60.0f }), { 0.0f, dy, false, smooth, false }); };
+    check (top ([] (List&) {}) == -2 && top ([&] (List& l) { wheel (l, -0.25f, false, 3); }) == -5
+               && top ([&] (List& l) { wheel (l, -1.0f / 512.0f, true, 73); }) == -5, "the history: a row per notch, and 24 points on a trackpad are one");
 }
 
 /** Undo and redo from the computer keyboard; on Linux by real keys, whatever the system makes of them. */
@@ -2762,6 +2782,17 @@ void testFeel()
         int changes = 0;
         for (int i = 0, was = 0; i < 64; ++i) { turn (choice, { 50.0f, 12.0f }, { 0.0f, -1.0f / 512.0f, true }); changes += std::exchange (was, at()) != at() ? 1 : 0; }
         check (at() == 4 && changes == 4, "64 points on a trackpad are four entries");
+        choice.setTakesWheel (false);
+        turn (choice, { 50.0f, 12.0f }, up, 0, 2);
+        check (at() == 4, "a menu that changes the latency leaves the wheel alone");
+        choice.setTakesWheel (true);
+
+        // two quick Cmd-clicks reset, and leave no text field open behind them
+        const auto middle = knob.getDialBounds().getCentre();
+        click (knob, middle, juce::ModifierKeys::commandModifier);
+        click (knob, middle, juce::ModifierKeys::commandModifier);
+        knob.mouseDoubleClick (mouseEvent (knob, middle, 2, juce::ModifierKeys::commandModifier));
+        check (openField (knob) == nullptr, "two quick resets open no text field");
     }
     {
         // the ruler: Shift is a fifth of its own speed too, and it stands still when the fingers have gone

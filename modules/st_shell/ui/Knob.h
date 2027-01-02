@@ -36,6 +36,10 @@ namespace gesture
     void nameStep (juce::RangedAudioParameter&, juce::UndoManager* undo, juce::RangedAudioParameter* shown = nullptr);
 }
 
+/** The menu of a right-click on anything that sets a parameter: its name, `addItems`, reset, and what the host adds. Controls have it
+    (ParameterControl::showContextMenu); a handle that a display draws itself calls this, so that it answers the same. */
+void showParameterMenu (juce::Component& over, juce::RangedAudioParameter&, std::function<void()> reset, const std::function<void (juce::PopupMenu&)>& addItems = {});
+
 /** Base for controls bound directly to a host parameter (gestures, undo, host context menu). */
 class ParameterControl : public juce::Component, public juce::SettableTooltipClient
 {

@@ -89,6 +89,8 @@ public:
     void setGreyStyle (bool b) { grey = b; repaint(); }
     /** Text only: "Caption  Value ▾" (footer style). */
     void setFlatStyle (bool b) { flat = b; repaint(); }
+    /** Off for a choice that changes the latency: the host starts its delay compensation anew, never by a stray scroll. */
+    void setTakesWheel (bool b) { wheel = b; }
     /** Draws a small glyph before the text, in the accent colour (a 14 px wide area; silk style). */
     void setGlyph (std::function<void (juce::Graphics&, juce::Rectangle<float>, juce::Colour)> fn) { glyph = std::move (fn); repaint(); }
 
@@ -101,7 +103,7 @@ public:
 private:
     juce::String caption;
     juce::Colour accent;
-    bool large = false, arrows = false, grey = false, flat = false;
+    bool large = false, arrows = false, grey = false, flat = false, wheel = true;
     std::function<void (juce::Graphics&, juce::Rectangle<float>, juce::Colour)> glyph;
     List list;
     int getIndex() const;

@@ -44,6 +44,7 @@ private:
     juce::Rectangle<int> anchor;
     std::vector<Row> rows;
     int hover = -1, scroll = 0, outsideTicks = 0;
+    float scrolled = 0.0f;                                  // parts of a row, from a trackpad
     int numTransactions = -1, numUndoable = -1;
     bool keepOpen = false;
     Animated fade;
