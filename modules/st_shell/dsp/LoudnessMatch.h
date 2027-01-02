@@ -171,8 +171,16 @@ private:
                 processed *= fade;
             }
             if (pause) return;
+            if (recent > level)      // louder: what the quiet part needed says little about this one
+            {
+                const double fade = std::pow (level / recent, blockSeconds);
+                reference *= fade;
+                processed *= fade;
+                seconds *= fade;
+            }
         }
-        const double keep = std::exp (-blockSeconds / memory);
+        // (half of what it has heard so far, so that the first attack, which no compressor has caught yet, is soon forgotten)
+        const double keep = std::exp (-blockSeconds / std::min (memory, 1.5 + 2.0 * seconds));
         reference = reference * keep + before * blockSeconds;
         processed = processed * keep + after * blockSeconds;
         seconds = seconds * keep + blockSeconds;
