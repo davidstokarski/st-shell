@@ -13,7 +13,8 @@
    factory presets, chunked `processBlock` with meters/analysers. Message-thread handling for anything that reallocates.
 6. **Editor**: derive `st::EditorBase`. Full-window display first, then floating control bar, popovers for depth,
    `ModulationStrip` + `ModulationBinder` + `ModulationTrails` if modulated, `FooterBar`-style tray. Call
-   `header.toFront (false)` and `relayout()` at the end. Follow DESIGN.md.
+   `header.toFront (false)` and `relayout()` at the end. Follow DESIGN.md. Every drag and every wheel of your own controls and
+   displays goes through `ui/Gestures.h` (`ValueDrag`, `PointerTrail`, `WheelTurn`): no speeds or Shift factors in the plug-in.
 7. **Tests**: add `tests/` like ST Sat — an offline DSP test app and a whole-plugin test app with stress tests
    (all settings, odd block sizes, state round trip, CPU) and `--snapshot <dir>` rendering every important UI state.
 8. **Verify** (QUALITY.md): tests pass, `auval -v aufx <code> StAu` passes, snapshots inspected.

@@ -83,6 +83,9 @@ public:
     int add (ProcessorBase*);
     void remove (ProcessorBase*);
     void changed();
+    /** A control wants the pointer hidden and held for its drag (st::HeldPointer says so). Looked at after a press on a card that is
+        drawn for another plug-in: that one holds it then. Message thread. */
+    static inline bool wantsPointer = false;
     /** Delivers pending (async) change notifications now (tests, offline use). */
     void flush() { handleUpdateNowIfNeeded(); }
 

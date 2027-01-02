@@ -106,6 +106,7 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
     void setAccent (juce::Colour c) { accent = c; repaint(); }
     /** Text only: dim caption + value (footer style). */
@@ -115,8 +116,7 @@ private:
     juce::String caption;
     juce::Colour accent;
     bool flat = false;
-    float lastY = 0.0f;
-    bool dragging = false;
+    ValueDrag drag;
     void showTextEntry();
 };
 
@@ -176,8 +176,7 @@ public:
 
 private:
     juce::String caption;
-    bool dragging = false;
-    float lastY = 0.0f;
+    ValueDrag drag;
     void showTextEntry();
     juce::Rectangle<float> getTrack() const;
 };

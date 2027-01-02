@@ -48,7 +48,8 @@ In the VM install the **x64** version of a DAW (REAPER is small and has a free t
 What to look at, since the automatic checks can't judge it:
 
 1. Every menu (preset menu, gear, right-click on a knob): dark, the right size, next to what was clicked, closes when clicking away.
-2. Knobs: drag, Shift-drag, Ctrl-click, Alt-click, double-click, wheel; typing a value while the DAW has shortcuts on those keys.
+2. Knobs: drag, Shift-drag, Ctrl-click, Alt-click, double-click, wheel; the pointer is back where the drag began (also on a
+   second monitor and with display scaling); typing a value while the DAW has shortcuts on those keys.
 3. Resizing from the corner, at 100 % and 150 % Windows display scaling, and moving the window between screens.
 4. Two different ST plug-ins on different tracks: open the multiview, both should be there.
 5. Save the project, close the DAW, open it: same settings. Save a user preset and show it in Explorer.

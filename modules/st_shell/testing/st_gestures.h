@@ -37,11 +37,14 @@ inline juce::TextEditor* openField (juce::Component& c)
     return nullptr;
 }
 
-/** One value: `p` is where the pointer goes, `prm` what it edits. Leaves the parameter as it was. */
+/** One value: `p` is where the pointer goes, `prm` what it edits. Leaves the parameter as it was. A reset goes to the control's own
+    reset value (ParameterControl::getResetValue) if it has one. */
 inline void checkGesturesAt (juce::Component& c, juce::Point<float> p, juce::RangedAudioParameter& prm, const std::function<void (bool, const juce::String&)>& report)
 {
     const auto name = prm.getName (64);
-    const float before = prm.getValue(), def = prm.getDefaultValue(), away = def > 0.5f ? 0.23f : 0.77f;
+    auto* control = dynamic_cast<ParameterControl*> (&c);
+    const bool own = control != nullptr && &control->getParameter() == &prm && control->getResetValue != nullptr;
+    const float before = prm.getValue(), def = own ? prm.convertTo0to1 (control->getResetValue()) : prm.getDefaultValue(), away = def > 0.5f ? 0.23f : 0.77f;
 
     prm.setValueNotifyingHost (away);
     click (c, p, juce::ModifierKeys::commandModifier);

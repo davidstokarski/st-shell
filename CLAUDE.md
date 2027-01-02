@@ -44,7 +44,9 @@ After changing the shell, rebuild and test both plugins.
    cache static components with `setBufferedToImage (true)`. A plugin UI must never make the host stutter.
 7. **Verify visually**: render the editor to PNG with the snapshot tool and look at it before saying a UI change is done.
    Check every popover/state you touched (see QUALITY.md).
-8. **Everything that belongs in a preset lives in `apvts.state`**; editor-only state goes in `ProcessorBase::uiState`.
+8. **Feel**: every drag and every turn of the wheel goes through `ui/Gestures.h` (slow, Shift = fine, the same everywhere).
+   No speeds of its own in a plug-in.
+9. **Everything that belongs in a preset lives in `apvts.state`**; editor-only state goes in `ProcessorBase::uiState`.
 
 ## Build & test
 

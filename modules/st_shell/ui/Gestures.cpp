@@ -1,18 +1,18 @@
 namespace st
 {
 
-/** A notch of a real wheel, not a small move of a trackpad. */
-static bool isNotch (float steps) noexcept { const float a = std::abs (steps); return juce::exactlyEqual (a, 1.0f) || juce::exactlyEqual (a, feel::wheelFine); }
-
 bool feel::isDecibels (const juce::RangedAudioParameter& p) { return p.getLabel().trim() == "dB"; }
 
 float feel::pixelsFor (const juce::RangedAudioParameter& p)
 {
     const auto& range = p.getNormalisableRange();
+    if (const int entries = p.getNumSteps(); entries > 1 && entries < 64) return juce::jlimit (0.5f * travel, travel, entryPixels * (float) (entries - 1));
     const float size = range.end - range.start;
     const bool even = std::abs (range.convertFrom0to1 (0.5f) - (range.start + 0.5f * size)) < 0.01f * size;
     return isDecibels (p) && even ? juce::jlimit (travel, longestTravel, size / dbPerPixel) : travel;
 }
+
+bool feel::isNotch (float steps) noexcept { const float a = std::abs (steps); return juce::exactlyEqual (a, 1.0f) || juce::exactlyEqual (a, wheelFine); }
 
 float feel::wheelSteps (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
@@ -22,8 +22,17 @@ float feel::wheelSteps (const juce::MouseEvent& e, const juce::MouseWheelDetails
     float d = std::abs (w.deltaY) >= std::abs (w.deltaX) ? w.deltaY : shift ? w.deltaX : -w.deltaX;
     if (juce::exactlyEqual (d, 0.0f) || ! std::isfinite (d)) return 0.0f;
     if (w.isReversed) d = -d;
-    const float steps = w.isSmooth ? juce::jlimit (-8.0f, 8.0f, d * 32.0f) : (d > 0.0f ? 1.0f : -1.0f);
-    return steps * (shift ? wheelFine : 1.0f);
+    const float f = shift ? wheelFine : 1.0f;
+   #if JUCE_WINDOWS
+    constexpr float notch = 60.0f / 256.0f;       // a touchpad sends pieces of a notch there, and nothing says so
+    const bool smooth = w.isSmooth || std::abs (d) < 0.85f * notch;
+    const float steps = f * (w.isSmooth ? d * 32.0f : d / notch);
+   #else
+    const bool smooth = w.isSmooth;
+    const float steps = f * d * 32.0f;
+   #endif
+    if (! smooth) return d > 0.0f ? f : -f;
+    return juce::jlimit (-8.0f, 8.0f, isNotch (steps) ? steps * 1.001f : steps);
 }
 
 float feel::wheelTarget (const juce::RangedAudioParameter& p, float position, float steps)
@@ -33,30 +42,39 @@ float feel::wheelTarget (const juce::RangedAudioParameter& p, float position, fl
     if (entries > 1 && entries < 64)
         return juce::jlimit (0.0f, 1.0f, position + (isNotch (steps) ? std::copysign (1.0f, steps) : steps) / (float) (entries - 1));
 
-    auto legal = [&p] (float n) { return p.convertFrom0to1 (n); };
-    const float n = juce::jlimit (0.0f, 1.0f, isDecibels (p) ? p.convertTo0to1 (juce::jlimit (range.start, range.end, range.convertFrom0to1 (position) + steps * wheelDb))
+    // (the range's own conversion: the parameter's would round to its steps and lose the small moves)
+    const float n = juce::jlimit (0.0f, 1.0f, isDecibels (p) ? range.convertTo0to1 (juce::jlimit (range.start, range.end, range.convertFrom0to1 (position) + steps * wheelDb))
                                                              : position + steps * wheelStep);
-    const float before = legal (position);
-    if (! isNotch (steps) || range.interval <= 0.0f || ! juce::approximatelyEqual (legal (n), before)) return n;
-    return p.convertTo0to1 (juce::jlimit (range.start, range.end, before + (steps > 0.0f ? range.interval : -range.interval)));
+    const float before = p.convertFrom0to1 (position);
+    if (! isNotch (steps) || range.interval <= 0.0f || ! juce::approximatelyEqual (p.convertFrom0to1 (n), before)) return n;
+    return nextValue (p, position, steps > 0.0f);
+}
+
+float feel::nextValue (const juce::RangedAudioParameter& p, float position, bool up)
+{
+    const auto& range = p.getNormalisableRange();
+    return p.convertTo0to1 (juce::jlimit (range.start, range.end, p.convertFrom0to1 (position) + (up ? range.interval : -range.interval)));
 }
 
 //==============================================================================
 void HeldPointer::begin (juce::Component& c, const juce::MouseEvent& e)
 {
-    held = c.getPeer() != nullptr && e.source.isMouse();        // (multiview modules are rendered off screen)
-    if (! held) return;
-    home = e.source.getLastMouseDownPosition();
+    owner = nullptr;
+    if (! e.source.isMouse()) return;
+    InstanceRegistry::wantsPointer = true;
+    if (c.getPeer() == nullptr) return;
+    owner = &c;
+    home = c.getLocalPoint (e.eventComponent, e.mouseDownPosition);
     e.source.enableUnboundedMouseMovement (true, false);
 }
 
 void HeldPointer::end (const juce::MouseEvent& e)
 {
-    if (! std::exchange (held, false)) return;
+    const auto c = std::exchange (owner, nullptr);
     auto source = e.source;
-    const bool real = source.isUnboundedMouseMovementEnabled();     // not for the made-up events of a test
-    source.enableUnboundedMouseMovement (false, true);              // first: it may move the pointer itself
-    if (real && e.getDistanceFromDragStart() > 0) source.setScreenPosition (home);
+    if (c == nullptr || ! source.isUnboundedMouseMovementEnabled()) return;     // (it never is for the made-up events of a test)
+    source.enableUnboundedMouseMovement (false, true);                          // first: it may move the pointer itself
+    if (source.hasMovedSignificantlySincePressed() || e.getDistanceFromDragStart() > 0) put (source, c->localPointToGlobal (home));
 }
 
 //==============================================================================
@@ -65,6 +83,7 @@ void ValueDrag::begin (juce::Component& c, const juce::MouseEvent& e, float star
     active = true;
     holds = holdPointer;
     last = e.position;
+    origin = e.eventComponent->localPointToGlobal (juce::Point<float>());
     position = juce::jlimit (0.0f, 1.0f, start);
     pixels = juce::jmax (1.0f, pixelsForAll);
     axis = a;
@@ -74,8 +93,13 @@ void ValueDrag::begin (juce::Component& c, const juce::MouseEvent& e, float star
 
 float ValueDrag::move (const juce::MouseEvent& e)
 {
-    const auto by = e.position - last;
+    auto by = e.position - last;
     last = e.position;
+    if (const auto now = e.eventComponent->localPointToGlobal (juce::Point<float>()); now != origin)
+    {
+        by -= e.eventComponent->getLocalPoint (nullptr, origin);
+        origin = now;
+    }
     step = (axis == Axis::vertical ? by.x * feel::sideways - by.y : by.x) * (e.mods.isShiftDown() ? feel::fine : 1.0f) / pixels;
     return position = juce::jlimit (0.0f, 1.0f, position + step);
 }
@@ -101,7 +125,7 @@ bool WheelTurn::begins (const void* what)
 int WheelTurn::entries (const void* what, float steps)
 {
     begins (what);
-    if (isNotch (steps)) { parts = 0.0f; return steps > 0.0f ? 1 : -1; }
+    if (feel::isNotch (steps)) { parts = 0.0f; return steps > 0.0f ? 1 : -1; }
     parts += steps;
     const int whole = (int) parts;
     parts -= (float) whole;

@@ -32,8 +32,8 @@ namespace gesture
     void end (juce::RangedAudioParameter&, juce::ParameterAttachment&, juce::UndoManager* undo);
     /** A whole gesture to a value (0..1). Without a change, or when it is not a number, nothing happens and no step begins. */
     bool set (juce::RangedAudioParameter&, juce::ParameterAttachment&, juce::UndoManager* undo, float normalised);
-    /** Writes what changed into the history and names the step. */
-    void nameStep (juce::RangedAudioParameter&, juce::UndoManager* undo);
+    /** Writes what changed into the history and names the step. `shown` is the parameter whose value the name tells, if it is another. */
+    void nameStep (juce::RangedAudioParameter&, juce::UndoManager* undo, juce::RangedAudioParameter* shown = nullptr);
 }
 
 /** Base for controls bound directly to a host parameter (gestures, undo, host context menu). */
@@ -61,11 +61,13 @@ protected:
     void setNormalisedDuringEdit (float);
     void endEdit();
     void setNormalisedAsGesture (float);
-    void resetToDefault();
+    virtual void resetToDefault();
     /** Types the value in a field over `area`. */
     void openValueEntry (juce::Rectangle<int> area);
     ValueEntry valueEntry;
-    static inline const ParameterControl* wheelTurn = nullptr;     // whose wheel is being turned: its events share one undo step (message thread)
+    /** The wheel over the control: turns the parameter (or another one of the control, such as a ring's). Nothing during a drag. */
+    bool turnWheel (juce::RangedAudioParameter&, const juce::MouseEvent&, const juce::MouseWheelDetails&);
+    WheelTurn wheelTurn;
     void showContextMenu (std::function<void (juce::PopupMenu&)> addOwnItems);
     /** The same menu for another parameter of the control (the ring of a knob). */
     void showContextMenuFor (juce::RangedAudioParameter&, std::function<void (juce::PopupMenu&)> addOwnItems,
@@ -84,7 +86,7 @@ private:
 /** The ST rotary control.
 
     Drag vertically (shift = fine), double-click types a value, cmd-click (ctrl on Windows)
-    or alt-click resets, mouse wheel nudges, right-click gives the host + ST menu.
+    or alt-click resets, mouse wheel nudges, right-click gives the host + ST menu. How fast: Gestures.h.
 
     Modulation: drop target for modulation sources dragged from st::ModulationPanel
     (wired by st::ModulationBinder through onModulationDropped).
@@ -123,6 +125,20 @@ public:
     void setSize (Size s) { size = s; repaint(); }
     void setLook (Look l) { look = l; repaint(); }
     void setRecessed (bool r) { recessed = r; repaint(); }
+    /** The lowest part of the travel (`share` of it) edits a second parameter, which continues the main one below its minimum: a
+        release of 5..2500 ms and one of 0.1..5 ms. The main one's own range and the values saved with it stay what they are. The
+        second one counts while the main one is at its minimum and the second below its own maximum; params::joinedValue says what the
+        two are worth, also to the sound. Drag and wheel run through the joint, and everything else (text, typed value, reset, undo)
+        takes both for one value. A reset takes the second to its default, which should be its maximum. nullptr = none. */
+    void setLowerRange (juce::RangedAudioParameter* low, float share = 0.12f);
+    /** The value both parameters make, and the text for it (valueToText gets that value too). */
+    float getPlainValue() const;
+    juce::String getValueText() const;
+    /** Where the dial stands, 0..1 of its travel: what a subclass draws instead of getNormalised() if it can have a lower range. */
+    float getDialPosition() const;
+    /** The same for any value of the main parameter (0..1), e.g. the ends of its modulation. */
+    float dialPositionOf (float normalised) const noexcept;
+
     /** Where modulation connections should attach (local coords, next to the caption). */
     juce::Point<float> getModulationAnchor() const;
 
@@ -234,12 +250,27 @@ private:
     std::function<float()> rimActivity;
     float rimActivityValue = 0.0f;
     bool bipolar = false, hovering = false, dragging = false, showValueAlways = false;
-    juce::Point<float> lastDragPos;
+    ValueDrag drag;
     std::function<ModulationDisplay()> modSource;
     ModulationDisplay modState;
     bool modDropHover = false, modDropHint = false;
     juce::Colour modDropColour;
-    double lastWheel = 0.0;                            // ms: when the wheel last turned it
+
+    // setLowerRange
+    juce::RangedAudioParameter* lowerParam = nullptr;
+    std::unique_ptr<juce::ParameterAttachment> lowerAttachment;
+    float lowerShare = 0.0f, lowerEnd = 0.0f;          // lowerEnd: where the main one leaves its minimum (a skewed range rests there for a while)
+    float wheelAt = 0.0f;                              // where the wheel is, not rounded
+    bool mainHeld = false, lowerHeld = false;          // in a gesture for the host
+    bool inLowerRange() const;
+    juce::RangedAudioParameter& paramInUse() const { return inLowerRange() ? *lowerParam : param; }
+    std::pair<float, float> bothAt (float dialPosition) const;
+    void beginBoth();
+    void setBoth (std::pair<float, float> mainAndLower);
+    void endBoth();
+    void setBothAsGesture (std::pair<float, float> mainAndLower);
+    void turnBoth (float steps);
+    void resetToDefault() override;
 
     // Look::dial
     bool hasRimCentre = false, centreReadout = false, rimDropHover = false, rimDropHint = false;
@@ -262,7 +293,6 @@ private:
 
     void updateLive();                         // modulation and activity, about 30 times a second
     std::unique_ptr<FrameClock> liveClock;
-    juce::String getValueText() const;
     void paintGlass (juce::Graphics&, const Geometry&, float valueAngle, bool rimActive);
     void paintFlat (juce::Graphics&, const Geometry&, float valueAngle, bool rimActive);
 };
