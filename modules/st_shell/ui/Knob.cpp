@@ -265,6 +265,7 @@ Knob::~Knob()
     liveClock.reset();
     endEdit();
     endBoth();
+    if (dragging && dragZone == Zone::rim && rimAttachment != nullptr) gesture::end (*rimParam, *rimAttachment, undo);
 }
 
 void Knob::setModulationSource (std::function<ModulationDisplay()> fn)

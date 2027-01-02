@@ -2194,6 +2194,14 @@ void testGone()
     drop (sized (std::make_unique<st::NumberBox> (p.param ("mix"), um), 80, 24), "mix", { 40.0f, 12.0f }, "a number");
     drop (sized (std::make_unique<st::Fader> (p.param ("mix"), um), 40, 160), "mix", { 20.0f, 80.0f }, "a fader");
     {
+        auto dial = std::make_unique<st::Knob> (p.param ("mix"), um);
+        dial->setLook (st::Knob::Look::dial);
+        dial->setRimParameter (&p.param ("gain"), "Gain");
+        dial->setBounds (0, 0, 170, 190);
+        const auto ring = dial->getDialBounds().getCentre().translated (0.0f, -dial->getDialBounds().getHeight() * 0.5f + 20.0f);
+        drop (std::move (dial), "gain", ring, "the ring of a dial");
+    }
+    {
         auto view = std::make_unique<OnTrack::View> (p);
         view->setSize (view->widthFor (150.0f, 1.0f, 5), 150);
         const auto at = view->getHandlesNow()[0].area.getCentre();
