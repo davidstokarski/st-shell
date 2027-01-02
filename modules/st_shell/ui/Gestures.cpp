@@ -74,7 +74,7 @@ void HeldPointer::end (const juce::MouseEvent& e)
     auto source = e.source;
     if (c == nullptr || ! source.isUnboundedMouseMovementEnabled()) return;     // (it never is for the made-up events of a test)
     source.enableUnboundedMouseMovement (false, true);                          // first: it may move the pointer itself
-    if (e.mouseWasDraggedSinceMouseDown() || e.getDistanceFromDragStart() > 0) put (source, c->localPointToGlobal (home));
+    if (source.hasMovedSignificantlySincePressed() || e.getDistanceFromDragStart() > 0) put (source, c->localPointToGlobal (home));
 }
 
 //==============================================================================

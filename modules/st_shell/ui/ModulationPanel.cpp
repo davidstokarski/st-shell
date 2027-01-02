@@ -625,7 +625,7 @@ public:
         ValueEntry::closeAny();
         const bool first = wheelTurn.begins (this);
         if (first && onDragStart) onDragStart();
-        if (first || std::abs (wheelAt - value) > 2.0f * detent) wheelAt = value;      // set by something else
+        if (first || std::abs (snapped (wheelAt) - value) > 1.0e-4f) wheelAt = value;      // set by something else
         wheelAt = juce::jlimit (-1.0f, 1.0f, wheelAt + 2.0f * feel::wheelStep * steps);
         set (wheelAt);
     }
@@ -633,16 +633,15 @@ public:
 private:
     juce::Colour colour;
     ValueEntry entry;
-    static constexpr float detent = 0.002f;      // around zero
     float value = 0.0f, wheelAt = 0.0f;          // wheelAt: where the wheel is, with the small moves that are still in the detent
     ValueDrag drag;
     WheelTurn wheelTurn;
     bool dragging = false, active = true;
 
+    static float snapped (float v) noexcept { return std::abs (v) < 0.002f ? 0.0f : juce::jlimit (-1.0f, 1.0f, v); }      // a detent at zero
     void set (float v)
     {
-        v = juce::jlimit (-1.0f, 1.0f, v);
-        if (std::abs (v) < detent) v = 0.0f;
+        v = snapped (v);
         if (juce::exactlyEqual (v, value)) return;
         value = v;
         if (onChange) onChange (value);
