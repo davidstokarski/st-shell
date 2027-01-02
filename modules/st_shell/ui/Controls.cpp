@@ -213,13 +213,23 @@ Dropdown::Dropdown (juce::RangedAudioParameter& p, juce::UndoManager* um)
 
 int Dropdown::getNumChoices() const
 {
+    if (list.size > 0) return list.size;
     if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (&param)) return c->choices.size();
     return juce::jmax (2, param.getNumSteps());
 }
 
 int Dropdown::getIndex() const
 {
+    if (list.size > 0) return juce::jlimit (0, list.size - 1, list.current());
     return juce::jlimit (0, getNumChoices() - 1, juce::roundToInt (normValue * (float) (getNumChoices() - 1)));
+}
+
+juce::String Dropdown::getValueText() const { return list.size > 0 ? list.name (getIndex()) : param.getCurrentValueAsText(); }
+
+void Dropdown::choose (int index)
+{
+    if (list.size > 0) { if (index != getIndex()) list.choose (index); repaint(); }
+    else setNormalisedAsGesture ((float) index / (float) juce::jmax (1, getNumChoices() - 1));
 }
 
 juce::Rectangle<float> Dropdown::leftArrow() const
@@ -244,7 +254,7 @@ void Dropdown::paint (juce::Graphics& g)
     if (flat)
     {
         g.setFont (flatCaptionFont());
-        const auto value = param.getCurrentValueAsText();
+        const auto value = getValueText();
         const float wc = caption.isNotEmpty() ? fonts::stringWidth (g.getCurrentFont(), caption + "  ") : 0.0f;
         const float wv = fonts::stringWidth (flatValueFont(), value) + (t.isSilk() ? 1.0f : 0.0f);
         auto area = r.withSizeKeepingCentre (wc + wv + 16.0f, r.getHeight());
@@ -283,7 +293,7 @@ void Dropdown::paint (juce::Graphics& g)
         }
         g.setFont (fonts::semibold (juce::jmin (12.8f, r.getHeight() * 0.58f)));
         g.setColour (isEnabled() ? t.text : t.textFaint);
-        g.drawText (param.getCurrentValueAsText(), c, juce::Justification::centredLeft, true);
+        g.drawText (getValueText(), c, juce::Justification::centredLeft, true);
         return;
     }
 
@@ -317,7 +327,7 @@ void Dropdown::paint (juce::Graphics& g)
         paint::caption (g, caption, capArea, t.textFaint, juce::Justification::centredLeft, 10.0f);
     }
 
-    const auto text = param.getCurrentValueAsText();
+    const auto text = getValueText();
     g.setColour (t.text);
     g.setFont (large ? fonts::semibold (juce::jmin (17.0f, r.getHeight() * 0.5f)) : fonts::medium (juce::jmin (13.0f, r.getHeight() * 0.5f)));
     g.drawText (text, content, arrows ? juce::Justification::centred : juce::Justification::centredLeft, true);
@@ -326,8 +336,7 @@ void Dropdown::paint (juce::Graphics& g)
 void Dropdown::step (int delta)
 {
     const int n = getNumChoices();
-    const int idx = (getIndex() + delta + n) % n;
-    setNormalisedAsGesture ((float) idx / (float) (n - 1));
+    choose ((getIndex() + delta + n) % n);
 }
 
 void Dropdown::mouseDown (const juce::MouseEvent& e)
@@ -349,11 +358,9 @@ void Dropdown::mouseDown (const juce::MouseEvent& e)
         for (int i = 0; i < c->choices.size(); ++i)
             menu.addItem (i + 1, c->choices[i], true, i == current);
 
-    const int n = getNumChoices();
-    ::st::showMenu (menu, this, [safe = juce::Component::SafePointer<Dropdown> (this), n] (int result)
+    ::st::showMenu (menu, this, [safe = juce::Component::SafePointer<Dropdown> (this)] (int result)
                         {
-                            if (safe != nullptr && result > 0)
-                                safe->setNormalisedAsGesture ((float) (result - 1) / (float) juce::jmax (1, n - 1));
+                            if (safe != nullptr && result > 0) safe->choose (result - 1);
                         });
 }
 

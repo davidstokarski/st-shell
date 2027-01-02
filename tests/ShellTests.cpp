@@ -1999,6 +1999,23 @@ void testTyped()
             check (near (p.plain ("freq"), hz, 0.05f) && p.steps() == steps, "frequency scale, \"" + juce::String (text) + "\": " + juce::String (p.plain ("freq")) + " Hz, " + juce::String (p.steps()) + " steps");
         }
     }
+    {
+        // a list longer than the parameter's goes past its end and round, and by what its owner says
+        st::Dropdown kind (p.param ("kind"), &p.undoManager);
+        kind.setSize (120, 24);
+        juce::Array<int> chosen;
+        int current = 2;
+        kind.setList ({ 4, [&] { return current; }, [] (int i) { return juce::String (i); }, [&] (int i) { chosen.add (i); current = i; } });
+        p.set ("kind", 1.0f);
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const juce::MouseEvent e (source, { 10.0f, 10.0f }, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &kind, &kind, juce::Time(), { 10.0f, 10.0f }, juce::Time(), 1, false);
+        juce::MouseWheelDetails down { 0.0f, -0.2f, false, false, false };
+        for (int i = 0; i < 2; ++i) kind.mouseWheelMove (e, down);
+        check (chosen == juce::Array<int> ({ 3, 0 }) && near (p.plain ("kind"), 1.0f), "a dropdown's own list");
+        kind.setList ({});
+        kind.mouseWheelMove (e, down);
+        check (near (p.plain ("kind"), 2.0f), "and without one the parameter's");
+    }
     check (near (st::params::parseHz ("1,5k"), 1500.0f) && near (st::params::parseHz ("440"), 440.0f) && near (st::params::parseHz ("words"), 0.0f), "parseHz");
     check (near (st::params::parseDb ("-3,5 dB"), -3.5f) && near (st::params::parseDb ("words"), 0.0f), "parseDb");
 }

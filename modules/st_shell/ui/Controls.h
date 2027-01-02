@@ -63,6 +63,16 @@ public:
 
     /** Return a menu whose item IDs are (choiceIndex + 1). */
     std::function<juce::PopupMenu (int currentIndex)> buildMenu;
+    /** A list that is longer than the parameter's own: choices that came after a release have a parameter to themselves, for the
+        released one's automation to stay right. `choose` makes one undo step of it. Repaint when that other parameter changes. */
+    struct List
+    {
+        int size = 0;
+        std::function<int()> current;
+        std::function<juce::String (int)> name;
+        std::function<void (int)> choose;
+    };
+    void setList (List l) { list = std::move (l); repaint(); }
     /** Optional caption drawn on the left in small caps. */
     void setCaption (const juce::String& c) { caption = c; repaint(); }
     void setAccent (juce::Colour c) { accent = c; repaint(); }
@@ -86,8 +96,11 @@ private:
     juce::Colour accent;
     bool large = false, arrows = false, grey = false, flat = false;
     std::function<void (juce::Graphics&, juce::Rectangle<float>, juce::Colour)> glyph;
+    List list;
     int getIndex() const;
     int getNumChoices() const;
+    juce::String getValueText() const;
+    void choose (int index);
     void step (int delta);
     juce::Rectangle<float> leftArrow() const, rightArrow() const;
 };

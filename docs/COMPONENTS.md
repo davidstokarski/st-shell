@@ -32,7 +32,7 @@ Everything here is in namespace `st` unless noted. Paths are relative to `module
 | `Fader` | Vertical slot + pill cap; centre detent for bipolar params. |
 | `ToggleChip` | Bool param. Styles: default chip, `setGreyStyle` (bar buttons), `setFlatStyle` (footer text + indicator light), icon or text, `setInverted`. |
 | `Segmented` | Choice param as pills (`PRE/POST`, reverb types...). |
-| `Dropdown` | Choice param. `setGreyStyle`, `setFlatStyle` + `setCaption` (footer), `setShowArrows`, `setGlyph` (silk style: a small drawing before the text), `buildMenu` for categorised menus (uses `showMenu`). |
+| `Dropdown` | Choice param. `setGreyStyle`, `setFlatStyle` + `setCaption` (footer), `setShowArrows`, `setGlyph` (silk style: a small drawing before the text), `buildMenu` for categorised menus (uses `showMenu`), `setList` for choices that came after a release and have a parameter of their own. |
 | `NumberBox` | Drag-to-edit value; `setFlatStyle` for footer "In 0.0 dB". |
 | Decimal commas | What is typed into any of these may have a decimal comma: `1,5 kHz`, `-3,5`. The shell's parsers (`params::parseHz`, `parseDb`, `percent` / `ms` / `ratioAttributes`) read it. A parser of your own that keeps only digits and points gives the text to `params::plainNumbers (text)` first, or "2,5" becomes 25. One comma before exactly three digits groups thousands in Hz and ms (`1,250` = 1250; pass `LoneComma::group` there) and is decimal elsewhere, also in kHz, in seconds and after a 0 (`1,234 kHz`, `1,250 s`, `0,125`). |
 | `FlatButton` | Text-only button; `setDimmedText (prefix, suffix)`, `setDropdownArrow`. Use `•••` text for popover openers. |
