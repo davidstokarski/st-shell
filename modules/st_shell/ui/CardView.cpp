@@ -48,6 +48,7 @@ void CardView::updateKnobs()
             k->setBipolar (s.bipolar);
             k->setTitle (s.label);
             k->getResetValue = s.resetValue;
+            k->setLowerRange (s.lower);
             addChildComponent (*k);
             knobs.push_back (std::move (k));
         }
@@ -122,8 +123,8 @@ bool CardView::updateValues()
     juce::StringArray next;
     for (auto& s : specs)
     {
-        const float plain = s.param->convertFrom0to1 (s.param->getValue());
-        next.add (s.text ? s.text (plain) : s.param->getCurrentValueAsText());
+        const auto& p = s.lower != nullptr && params::isInLowerRange (*s.param, *s.lower) ? *s.lower : *s.param;
+        next.add (s.text ? s.text (p.convertFrom0to1 (p.getValue())) : p.getCurrentValueAsText());
     }
     const auto h = getHeading();
     if (next == values && headingText == h.chip + h.side) return false;
@@ -242,7 +243,7 @@ void CardView::mouseDown (const juce::MouseEvent& e)
     const int i = handleAt (e.position);
     if (i < 0) return;
     drag = getHandlesNow()[(size_t) i];
-    grab = drag.area.getCentre() - e.position;
+    trail.begin (e);
     if (drag.press) { drag.press(); tick (0.0); }
     if (drag.x == nullptr && drag.y == nullptr) { repaint(); return; }
     dragged = i;
@@ -253,8 +254,9 @@ void CardView::mouseDown (const juce::MouseEvent& e)
 
 void CardView::mouseDrag (const juce::MouseEvent& e)
 {
-    if (dragged < 0 || e.getDistanceFromDragStart() < 2) return;
-    const auto at = e.position + grab;
+    if (dragged < 0) return;
+    const auto at = drag.area.getCentre() + trail.move (e);      // follows the pointer, with Shift a fifth of the way
+    if (e.getDistanceFromDragStart() < 2) return;
     auto set = [] (juce::RangedAudioParameter* p, const std::function<float (float)>& value, float where)
     {
         if (p != nullptr && value) p->setValueNotifyingHost (p->convertTo0to1 (juce::jlimit (p->getNormalisableRange().start, p->getNormalisableRange().end, value (where))));

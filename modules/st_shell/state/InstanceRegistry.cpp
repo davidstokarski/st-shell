@@ -269,12 +269,14 @@ namespace
                 v.down = t;
                 v.downPos = pos;
                 v.downTime = now;
+                InstanceRegistry::wantsPointer = false;
                 t->mouseDown (event (t, clicks, false));
-                return 1;
+                return InstanceRegistry::wantsPointer ? shared::kHoldPointer : 1;
             }
             case shared::mouseDrag:
+                InstanceRegistry::wantsPointer = false;
                 if (auto* d = v.down.getComponent()) d->mouseDrag (event (d, clicks, true));
-                return 1;
+                return InstanceRegistry::wantsPointer ? shared::kHoldPointer : 1;      // (a drag that only starts after a few pixels)
             case shared::mouseUp:
                 if (auto* d = v.down.getComponent()) d->mouseUp (event (d, clicks, pos.getDistanceFrom (v.downPos) > 2.0f));
                 v.down = nullptr;
@@ -289,7 +291,7 @@ namespace
             {
                 auto* t = targetAt();
                 host->wheelUnhandled = false;
-                juce::MouseWheelDetails w { wheelX, wheelY, false, false, false };
+                juce::MouseWheelDetails w { wheelX, wheelY, false, (mods & shared::modSmooth) != 0, (mods & shared::modInertial) != 0 };
                 if (t == host) return 0;
                 t->mouseWheelMove (event (t, 1, false), w);
                 return host->wheelUnhandled ? 0 : 1;

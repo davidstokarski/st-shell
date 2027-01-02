@@ -53,6 +53,7 @@ public:
         bool bipolar = false;
         std::function<juce::String (float)> text = {};    // plain value -> text (null = the parameter's own, shortened)
         std::function<float()> resetValue = {};           // plain value a reset goes to (null = the parameter's default)
+        juce::RangedAudioParameter* lower = nullptr;      // continues it below its minimum (Knob::setLowerRange); `text` gets the value of both
     };
 
     int getNumKnobs() const noexcept { return (int) knobs.size(); }
@@ -105,7 +106,7 @@ private:
     juce::Colour headingColour;
     int visibleKnobs = 0, hovered = -1, dragged = -1;
     Handle drag;
-    juce::Point<float> grab;
+    PointerTrail trail;
     double lastTick = 0.0, lastPaint = 0.0;
 
     static constexpr float knobStep = 57.0f, side = 11.0f;

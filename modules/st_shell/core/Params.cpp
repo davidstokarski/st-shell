@@ -99,6 +99,17 @@ std::optional<float> readValue (const juce::RangedAudioParameter& p, const juce:
     return {};
 }
 
+bool isInLowerRange (const juce::RangedAudioParameter& main, const juce::RangedAudioParameter& lower) noexcept
+{
+    return main.getValue() < 1.0e-6f && lower.getValue() < 1.0f - 1.0e-6f;
+}
+
+float joinedValue (const juce::RangedAudioParameter& main, const juce::RangedAudioParameter& lower) noexcept
+{
+    const auto& p = isInLowerRange (main, lower) ? lower : main;
+    return p.convertFrom0to1 (p.getValue());
+}
+
 float parseHz (const juce::String& text)
 {
     auto t = text.trim().toLowerCase().removeCharacters (" ");

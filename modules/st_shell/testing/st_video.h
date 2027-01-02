@@ -253,6 +253,10 @@ struct Pointer
     juce::Point<float> pos { 500.0f, 300.0f }, downPos;
     juce::Component::SafePointer<juce::Component> hover, pressed;
     double pressFlash = -10.0;   // video time of the last press (cursor ripple)
+    bool held = false;           // by a control that turns with the drag and brings the pointer back (st::HeldPointer)
+
+    /** Where the cursor is drawn: a held pointer is on its control. */
+    juce::Point<float> shown() const { return held ? downPos : pos; }
 
     /** The deepest visible component under p that takes clicks (front-most first). */
     static juce::Component* deepest (juce::Component& c, juce::Point<float> local)
@@ -283,7 +287,13 @@ struct Pointer
     void moveTo (juce::Point<float> p)
     {
         pos = p;
-        if (pressed != nullptr) { pressed->mouseDrag (ev (pressed, juce::ModifierKeys::leftButtonModifier, 1, true)); return; }
+        if (pressed != nullptr)
+        {
+            InstanceRegistry::wantsPointer = held;
+            pressed->mouseDrag (ev (pressed, juce::ModifierKeys::leftButtonModifier, 1, true));
+            held = InstanceRegistry::wantsPointer;
+            return;
+        }
         auto* c = at (p);
         if (c != hover.getComponent())
         {
@@ -297,12 +307,15 @@ struct Pointer
     {
         downPos = pos;
         pressed = at (pos);
+        InstanceRegistry::wantsPointer = false;
         pressed->mouseDown (ev (pressed, juce::ModifierKeys::leftButtonModifier, clicks));
+        held = InstanceRegistry::wantsPointer;
     }
     void up()
     {
         if (pressed != nullptr) pressed->mouseUp (ev (pressed, {}, 1, pos != downPos));
         pressed = nullptr;
+        if (std::exchange (held, false)) pos = downPos;
     }
     void doubleClick()
     {
@@ -422,11 +435,13 @@ struct Director
         s.steps.push_back ({ sec, [this, from] { *from = ptr.pos; }, [this, from, target] (float u) { ptr.moveTo (*from + (target() - *from) * ease (u)); } });
         s.steps.push_back ({ 0.1, [this] { ptr.up(); }, {} });
     }
+    /** The same by a distance. On a knob, a number or another control that holds the pointer it goes twice as far: 240 pixels here
+        are the whole range. */
     void dragBy (juce::Point<float> offset, double sec)
     {
         auto from = std::make_shared<juce::Point<float>>();
         s.steps.push_back ({ 0.12, [this, from] { *from = ptr.pos; ptr.pressFlash = now; ptr.down(); }, {} });
-        s.steps.push_back ({ sec, {}, [this, from, offset] (float u) { ptr.moveTo (*from + offset * ease (u)); } });
+        s.steps.push_back ({ sec, {}, [this, from, offset] (float u) { ptr.moveTo (*from + offset * ease (u) * (ptr.held ? feel::travel / 240.0f : 1.0f)); } });
         s.steps.push_back ({ 0.1, [this] { ptr.up(); }, {} });
     }
     void click() { s.steps.push_back ({ 0.15, [this] { ptr.pressFlash = now; ptr.down(); ptr.up(); }, {} }); }
@@ -600,7 +615,7 @@ struct Recorder : juce::Timer
         {
             juce::Graphics g (img);
             g.addTransform (juce::AffineTransform::scale ((float) w / (float) ed->getWidth()));
-            drawCursor (g, ptr->pos, ptr->pressed != nullptr, (float) ((director->now - ptr->pressFlash) / 0.35));
+            drawCursor (g, ptr->shown(), ptr->pressed != nullptr, (float) ((director->now - ptr->pressFlash) / 0.35));
         }
         juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
         for (int y = 0; y < bd.height; ++y)
