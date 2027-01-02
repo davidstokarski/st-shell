@@ -2729,6 +2729,7 @@ void testFeel()
             // a panel that slides under the resting pointer leaves the wheel to the handle; a little further away it has it back, and a click is its own
             auto rests = [&] (juce::Component& c, juce::Point<int> inRoot) { return st::WheelTurn::restsAt (c, c.getLocalPoint (&root, inRoot)); };
             const juce::ScopedValueSetter<juce::ModifierKeys> keys (juce::ModifierKeys::currentModifiers, juce::ModifierKeys());
+            notch ({ 30.0f, 10.0f });
             check (rests (root, { 31, 10 }) && rests (knob, { 31, 10 }) && ! rests (root, { 37, 10 }), "where the pointer rests during a turn");
             juce::ModifierKeys::currentModifiers = juce::ModifierKeys::leftButtonModifier;
             check (! rests (root, { 31, 10 }), "not for a click");
