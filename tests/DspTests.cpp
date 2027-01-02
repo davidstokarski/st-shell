@@ -2489,6 +2489,64 @@ static void testLoudnessMatch()
         check (std::abs (s.middle + 16.0f) < 0.2f && std::abs (s.reachAt (-6.0f, 0.6f) - 0.333f) < 0.02f, "a control moves the levels, and the share stays");
         check (LevelSpread::reachFor (1.0f) > 0.85f && LevelSpread::reachFor (100.0f) < 0.45f, "a slow attack reaches less");
     }
+
+    // the same from a detector's history: a steady level is followed all the way, hits only as far as the attack gets
+    {
+        auto squeeze = [] (float db) { return std::min (0.0f, -0.9f * (db + 40.0f)); };
+        auto reach = [&] (bool hits, float attackMs, int silentFrames = 0, bool feedback = false)
+        {
+            auto history = std::make_unique<st::LevelHistory>();
+            LevelSpread s;
+            for (int i = 0; i < 1000; ++i)
+            {
+                const float level = hits ? -6.0f - 0.8f * (float) (i % 125) : -10.0f;
+                history->push ({ level, level, 0.0f, level });
+                s.add (level, dbToGain (2.0f * level), 0.9995f);
+            }
+            for (int i = 0; i < silentFrames; ++i) history->push ({});
+            return s.reachIn (*history, 0, squeeze, attackMs, 100.0f, feedback);
+        };
+        const float steady = reach (false, 10.0f), quick = reach (true, 1.0f), slow = reach (true, 30.0f);
+        check (steady > 0.85f && quick > 0.75f && slow < 0.6f && slow > 0.2f, fmt ("history: %.2f of it for a steady level, ", steady) + fmt ("%.2f and %.2f for hits with 1 and 30 ms", quick, slow));
+        check (std::abs (reach (true, 30.0f, 2000) - slow) < 1.0e-6f, "a pause after it changes nothing");
+        check (reach (true, 30.0f, 0, true) > slow, "one that hears itself gets further");
+        st::LevelHistory history;
+        LevelSpread s;
+        check (juce::exactlyEqual (s.reachIn (history, 0, squeeze, 10.0f, 100.0f), 0.0f), "nothing heard: no answer");
+        for (int i = 0; i < 1000; ++i) history.push ({ -10.0f, -10.0f, 0.0f, -10.0f });
+        s.middle = -10.0f;
+        check (juce::exactlyEqual (s.reachIn (history, history.getWritten() - 50, squeeze, 10.0f, 100.0f), 0.0f), "nor from too little");
+        check (juce::exactlyEqual (s.reachIn (history, 0, [] (float) { return 0.0f; }, 10.0f, 100.0f), 0.0f), "nor for a curve that does nothing");
+        s.middle = -50.0f;
+        check (juce::exactlyEqual (s.reachIn (history, 0, squeeze, 10.0f, 100.0f), 0.0f), "levels that have moved are where they are now");
+    }
+
+    // what a large change lets through on its way counts for little
+    {
+        float gain[2] {};
+        for (const bool waits : { false, true })
+        {
+            Run r;
+            auto noise = [&r] (double) { return 0.3f * r.noise(); };
+            r.play (8.0, noise, [] (float x, double) { return x; });
+            r.match.expect (-20.0f, 0.0f, waits ? 0.4f : 0.0f);
+            r.play (0.3, noise, [] (float x, double) { return x; });
+            r.play (1.0, noise, [] (float x, double) { return 0.1f * x; });
+            gain[waits ? 1 : 0] = r.match.getGainDb();
+        }
+        check (gain[0] < 12.0f && std::abs (gain[1] - 20.0f) < 1.0f, fmt ("20 dB that need 0.3 s: %.2f dB a second later, without waiting %.2f", gain[1], gain[0]));
+
+        // but a control under automation never stops it from learning
+        Run r;
+        auto noise = [&r] (double) { return 0.3f * r.noise(); };
+        r.play (5.0, noise, [] (float x, double) { return x; });
+        for (int i = 0; i < 1000; ++i)
+        {
+            r.match.expect (i % 2 == 0 ? 0.01f : -0.01f, 0.01f, 0.6f);
+            r.play (0.01, noise, [] (float x, double) { return 0.5f * x; });
+        }
+        check (std::abs (r.match.getGainDb() - 6.02f) < 0.5f, fmt ("half the level while something is automated: %.2f dB", r.match.getGainDb()));
+    }
 }
 
 /** Without arguments all of it; with names (see below) only those parts, so that several runs can share the work. */
