@@ -167,8 +167,7 @@ void ParameterControl::beginEdit()
 void ParameterControl::setNormalisedDuringEdit (float n)
 {
     n = juce::jlimit (0.0f, 1.0f, n);
-    aboutToSet();
-    attachment.setValueAsPartOfGesture (param.convertFrom0to1 (n));
+    if (aboutToSet (n)) attachment.setValueAsPartOfGesture (param.convertFrom0to1 (n));
 }
 
 void ParameterControl::endEdit()
@@ -184,8 +183,7 @@ void ParameterControl::setNormalisedAsGesture (float n)
 {
     WheelTurn::endAny();
     ValueEntry::closeAny (this);
-    aboutToSet();
-    gesture::set (param, attachment, undo, n);
+    if (aboutToSet (n)) gesture::set (param, attachment, undo, n);
 }
 
 bool ParameterControl::turnWheel (juce::RangedAudioParameter& p, const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
