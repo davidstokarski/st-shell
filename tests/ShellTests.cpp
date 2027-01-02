@@ -2661,6 +2661,59 @@ void testClock()
 
 } // namespace
 
+//==============================================================================
+/** EditorBase with a FreeSize: a drag gives room, the interface size scales, and older sessions open as they were. */
+static void testFreeSize()
+{
+    std::printf ("Free window size\n");
+    struct Editor : st::EditorBase
+    {
+        explicit Editor (Plugin& p) : EditorBase (p, 1000, 600, FreeSize { 1200, 700, 800, 500, 2000, 1400 }) { relayout(); }
+        void layout (juce::Rectangle<int> r) override { body = r; }
+        juce::Rectangle<int> body;
+    };
+    struct Fixed : st::EditorBase
+    {
+        explicit Fixed (Plugin& p) : EditorBase (p, 1000, 600) { relayout(); }
+        void layout (juce::Rectangle<int>) override {}
+    };
+    auto is = [] (const juce::Component& c, int w, int h) { return std::abs (c.getWidth() - w) <= 1 && std::abs (c.getHeight() - h) <= 1; };
+    Plugin p;
+    {
+        Editor e (p);
+        check (is (e, 1200, 700) && is (e.getContent(), 1200, 700), "a new window opens at the new size");
+        e.setScale (1.15f);
+        check (is (e, 1380, 805) && is (e.getContent(), 1200, 700), "the interface size scales the window, not what is in it");
+        e.setSize (1610, 1150);
+        check (is (e.getContent(), 1400, 1000) && std::abs (e.getScale() - 1.15f) < 1.0e-6f && e.body.getWidth() == e.getContent().getWidth(), "dragging adds room at the same scale, and lays it out");
+        check (std::abs (e.getContent().getTransform().getScaleFactor() - 1.15f) < 1.0e-6f, "... which is the content's");
+        auto* c = e.getConstrainer();
+        check (c != nullptr && c->getMinimumWidth() == 920 && c->getMaximumHeight() == 1610 && c->getFixedAspectRatio() <= 0.0, "the limits follow the scale");
+    }
+    {
+        Editor e (p);
+        check (is (e, 1610, 1150) && is (e.getContent(), 1400, 1000), "the session keeps size and scale");
+    }
+    auto open = [&] (std::initializer_list<std::pair<const char*, juce::var>> with)
+    {
+        for (auto* key : { "scale", "winW", "winH" }) p.uiState.removeProperty (key, nullptr);
+        for (const auto& [key, value] : with) p.uiState.setProperty (key, value, nullptr);
+        return std::make_unique<Editor> (p);
+    };
+    check (is (*open ({ { "scale", 1.3 } }), 1300, 780), "a session from before, with a scale alone, opens as it was");
+    check (is (open ({ { "scale", 1.3 } })->getContent(), 1000, 600), "... at the design size");
+    check (is (open ({ { "scale", 1.0 }, { "winW", 100 }, { "winH", 99999 } })->getContent(), 800, 1400), "sizes past the limits are limited");
+    for (const juce::var& nonsense : { juce::var (-5), juce::var ("x"), juce::var (std::numeric_limits<double>::quiet_NaN()), juce::var (1.0e300) })
+        check (is (open ({ { "winW", nonsense }, { "winH", nonsense } })->getContent(), 1200, 700), "nonsense opens at the new size");
+    {
+        open ({});
+        for (auto* key : { "scale", "winW", "winH" }) p.uiState.removeProperty (key, nullptr);
+        Fixed e (p);
+        e.setSize (1500, 900);
+        check (is (e.getContent(), 1000, 600) && std::abs (e.getScale() - 1.5f) < 1.0e-6f && ! p.uiState.hasProperty ("winW"), "without one, dragging scales as ever");
+    }
+}
+
 int main (int argc, char** argv)
 {
     std::setvbuf (stdout, nullptr, _IONBF, 0);     // a crash still shows how far it got
@@ -2675,7 +2728,7 @@ int main (int argc, char** argv)
         juce::ScopedJuceInitialiser_GUI juceInit;
         const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "arrival", testArrival }, { "restore", testRestoring }, { "wait", testWaiting }, { "older", testPreparing }, { "learned", testLearned }, { "told", testTold }, { "undo", testUndo }, { "keys", testKeys }, { "prompt", testPrompt },
                                                             { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased }, { "multiview", testMultiView }, { "blur", testBlur }, { "clock", testClock },
-                                                            { "glass", testGlass }, { "imageinpath", testImageInPath }, { "still", testStillPicture }, { "limit", testPictureLimit } };
+                                                            { "glass", testGlass }, { "imageinpath", testImageInPath }, { "still", testStillPicture }, { "limit", testPictureLimit }, { "freesize", testFreeSize } };
         for (const auto& [name, test] : parts)
             if (only.isEmpty() || only.contains (name)) test();
     }

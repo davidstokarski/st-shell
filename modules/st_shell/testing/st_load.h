@@ -161,7 +161,7 @@ private:
         Window (juce::AudioProcessorEditor* e, float scale) : editor (e)
         {
             setOpaque (true);
-            editor->setSize (juce::roundToInt ((float) editor->getWidth() * scale), juce::roundToInt ((float) editor->getHeight() * scale));
+            if (auto* st = dynamic_cast<EditorBase*> (e); st != nullptr && ! juce::exactlyEqual (scale, 1.0f)) st->setScale (st->getScale() * scale);
             addAndMakeVisible (*editor);
             setSize (editor->getWidth(), editor->getHeight());
             addToDesktop (juce::ComponentPeer::windowHasTitleBar);

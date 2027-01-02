@@ -89,17 +89,25 @@ private:
 //==============================================================================
 class UpdateOffer;
 
-/** Resizable, uniformly-scaled editor. Design your UI at a fixed size; the shell scales it. */
+/** Resizable, uniformly-scaled editor. Design your UI at a fixed size; the shell scales it. Or, with a FreeSize, dragging the
+    window gives the content more room while everything in it keeps its size, and "Interface size" alone scales it. */
 class EditorBase : public juce::AudioProcessorEditor, public juce::DragAndDropContainer
 {
 public:
+    /** The content's sizes at an interface size of 100 %: what a new window opens with, and how small and large it can be dragged.
+        layout() then reads getContent()'s size. A session keeps it (uiState "winW" / "winH"); one that only knows a scale, from
+        before the plug-in had this, opens at the design size times that scale, as it did. */
+    struct FreeSize { int width, height, minWidth, minHeight, maxWidth, maxHeight; };
+
     EditorBase (ProcessorBase&, int designWidth, int designHeight);
+    EditorBase (ProcessorBase&, int designWidth, int designHeight, const FreeSize&);
     ~EditorBase() override;
 
     void resized() override;
     void paint (juce::Graphics&) override;
     bool keyPressed (const juce::KeyPress&) override;
 
+    /** The interface size. With a FreeSize the content keeps its size, as far as the window then fits on the screen. */
     void setScale (float scale);
 
     /** Lays the content out. Layout is deferred until the subclass is fully constructed:
@@ -130,6 +138,8 @@ protected:
     HeaderBar header;
 
 private:
+    EditorBase (ProcessorBase&, int designWidth, int designHeight, std::optional<FreeSize>);
+
     struct Content : juce::Component
     {
         explicit Content (EditorBase& o) : owner (o) { setOpaque (true); }
@@ -148,7 +158,11 @@ private:
 
     bool layoutReady = false;
     const int designW, designH;
+    const std::optional<FreeSize> freeSize;
     float scale = 1.0f;
+    juce::Point<int> fittedSize, wantedSize;        // what setScale() had to make smaller for the screen, and from what
+    juce::Point<int> contentSize() const;
+    void applySizeLimits();
     Content content;
     std::unique_ptr<juce::TooltipWindow> tooltips;
 public:

@@ -412,8 +412,11 @@ void HeaderBar::showSettingsMenu()
 }
 
 //==============================================================================
-EditorBase::EditorBase (ProcessorBase& p, int w, int h)
-    : AudioProcessorEditor (p), processorBase (p), header (p), designW (w), designH (h), content (*this)
+EditorBase::EditorBase (ProcessorBase& p, int w, int h) : EditorBase (p, w, h, std::nullopt) {}
+EditorBase::EditorBase (ProcessorBase& p, int w, int h, const FreeSize& f) : EditorBase (p, w, h, std::optional<FreeSize> (f)) {}
+
+EditorBase::EditorBase (ProcessorBase& p, int w, int h, std::optional<FreeSize> f)
+    : AudioProcessorEditor (p), processorBase (p), header (p), designW (w), designH (h), freeSize (f), content (*this)
 {
     p.takeSession();        // (a host may open the window right after restoring: it finds the session's selections)
     setLookAndFeel (&lnf);
@@ -439,14 +442,12 @@ EditorBase::EditorBase (ProcessorBase& p, int w, int h)
         }
 
     setResizable (true, true);
-    if (auto* c = getConstrainer())
-    {
-        c->setFixedAspectRatio ((double) designW / (double) designH);
-        c->setSizeLimits (juce::roundToInt (designW * 0.6), juce::roundToInt (designH * 0.6), designW * 2, designH * 2);
-    }
-
+    const auto size = contentSize();                       // (before the scale is written: see there)
     scale = juce::jlimit (0.6f, 2.0f, p.getUiScale());
-    setSize (juce::roundToInt ((float) designW * scale), juce::roundToInt ((float) designH * scale));
+    if (! std::isfinite (scale)) scale = 1.0f;
+    applySizeLimits();
+    if (freeSize) p.setUiScale (scale);
+    setSize (juce::roundToInt ((float) size.x * scale), juce::roundToInt ((float) size.y * scale));
     setWantsKeyboardFocus (true);
 
     updateOffer = std::make_unique<UpdateOffer> (p, content, headerHeight);
@@ -482,17 +483,71 @@ EditorBase::~EditorBase()
 
 void EditorBase::showUpdateNotice (const juce::String& newVersion) { updateOffer->show (newVersion); }
 
+/** The content's size as the session says it. Without one there, a scale tells a session from before sizes were kept. */
+juce::Point<int> EditorBase::contentSize() const
+{
+    if (! freeSize) return { designW, designH };
+    const auto& ui = processorBase.uiState;
+    const double w = ui["winW"], h = ui["winH"];
+    if (w >= 1.0 && h >= 1.0 && w < 1.0e5 && h < 1.0e5)     // (not for nonsense)
+        return { juce::jlimit (freeSize->minWidth, freeSize->maxWidth, juce::roundToInt (w)),
+                 juce::jlimit (freeSize->minHeight, freeSize->maxHeight, juce::roundToInt (h)) };
+    return ui.hasProperty ("scale") ? juce::Point<int> (designW, designH) : juce::Point<int> (freeSize->width, freeSize->height);
+}
+
+void EditorBase::applySizeLimits()
+{
+    auto* c = getConstrainer();
+    if (c == nullptr) return;
+    if (! freeSize)
+    {
+        c->setFixedAspectRatio ((double) designW / (double) designH);
+        c->setSizeLimits (juce::roundToInt (designW * 0.6), juce::roundToInt (designH * 0.6), designW * 2, designH * 2);
+        return;
+    }
+    auto scaled = [this] (int v) { return juce::roundToInt ((float) v * scale); };
+    c->setSizeLimits (scaled (freeSize->minWidth), scaled (freeSize->minHeight), scaled (freeSize->maxWidth), scaled (freeSize->maxHeight));
+}
+
 void EditorBase::setScale (float s)
 {
     s = juce::jlimit (0.6f, 2.0f, s);
-    setSize (juce::roundToInt ((float) designW * s), juce::roundToInt ((float) designH * s));
+    if (! freeSize) { setSize (juce::roundToInt ((float) designW * s), juce::roundToInt ((float) designH * s)); return; }
+
+    // a size that had to shrink for the screen comes back with a smaller scale, unless the window was dragged since
+    const auto wanted = contentSize() == fittedSize ? wantedSize : contentSize();
+    auto size = wanted;
+    scale = s;
+    processorBase.setUiScale (s);
+    applySizeLimits();
+    if (getPeer() != nullptr && getWidth() > 0)
+        if (auto* screen = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds()))
+        {
+            const float perPixel = s * (float) getScreenBounds().getWidth() / (float) getWidth();      // (a host can scale, too)
+            constexpr int titleBar = 60;
+            size.x = juce::jlimit (freeSize->minWidth, juce::jmax (freeSize->minWidth, size.x), (int) ((float) screen->userBounds.getWidth() / perPixel));
+            size.y = juce::jlimit (freeSize->minHeight, juce::jmax (freeSize->minHeight, size.y), (int) ((float) (screen->userBounds.getHeight() - titleBar) / perPixel));
+        }
+    setSize (juce::roundToInt ((float) size.x * s), juce::roundToInt ((float) size.y * s));
+    resized();                                              // also when only the scale is another one
+    fittedSize = contentSize();
+    wantedSize = size == wanted ? fittedSize : wanted;
 }
 
 void EditorBase::resized()
 {
-    scale = (float) getWidth() / (float) designW;
+    if (! freeSize)
+    {
+        scale = (float) getWidth() / (float) designW;
+        content.setTransform (juce::AffineTransform::scale (scale));
+        processorBase.setUiScale (scale);
+        return;
+    }
+    const auto free = [this] (int pixels) { return juce::roundToInt ((float) pixels / scale); };
     content.setTransform (juce::AffineTransform::scale (scale));
-    processorBase.setUiScale (scale);
+    content.setBounds (0, 0, free (getWidth()), free (getHeight()));
+    processorBase.uiState.setProperty ("winW", content.getWidth(), nullptr);
+    processorBase.uiState.setProperty ("winH", content.getHeight(), nullptr);
 }
 
 void EditorBase::paint (juce::Graphics& g)
@@ -523,7 +578,8 @@ void EditorBase::paintBackground (juce::Graphics& g, juce::Rectangle<int> area)
     const auto full = getContent().getLocalBounds();
 
     if (backdrop.isNull() || std::abs (pixelScale - backdropScale) > 0.01f
-        || backdrop.getWidth() != juce::roundToInt ((float) full.getWidth() * pixelScale))
+        || backdrop.getWidth() != juce::roundToInt ((float) full.getWidth() * pixelScale)
+        || backdrop.getHeight() != juce::roundToInt ((float) full.getHeight() * pixelScale))
     {
         backdropScale = pixelScale;
         backdrop = juce::Image (juce::Image::RGB, juce::roundToInt ((float) full.getWidth() * pixelScale),

@@ -96,7 +96,8 @@ compiled, so **register new files in the aggregator** or they won't build. On Ap
 ## Editor pattern (`st::EditorBase`)
 
 - Design at a fixed size (ST Sat: 1040×690); the base scales the whole content with an affine transform, keeps the
-  aspect ratio and persists the scale.
+  aspect ratio and persists the scale. An editor whose display gains from a larger window (ST EQ) passes a `FreeSize`:
+  then dragging adds room and only "Interface size" scales; lay out from the size you are given.
 - Add children to `getContent()`; lay out in `layout (body)`; **call `relayout()` at the end of your constructor**
   (layout is deferred until the subclass exists).
 - `header` is provided; call `header.toFront (false)` after adding a full-window display so it stays on top.
