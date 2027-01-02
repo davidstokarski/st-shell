@@ -2540,6 +2540,17 @@ void testFeel()
         check (near (p.plain ("mix"), 53.5f, 0.01f), "sideways counts a third (" + juce::String (p.plain ("mix")) + ")");
     }
     {
+        // a bar that lies on its side: to the right or up is more, both count the same
+        auto goes = [&] (juce::Point<float> by)
+        {
+            st::ValueDrag drag;
+            auto e = mouseEvent (fader, { 50.0f, 50.0f });
+            drag.begin (fader, e, 0.5f, 480.0f, st::ValueDrag::Axis::both, false);
+            return drag.move (e.withNewPosition (juce::Point<float> (50.0f, 50.0f) + by));
+        };
+        check (near (goes ({ 48.0f, 0.0f }), 0.6f, 1.0e-4f) && near (goes ({ 0.0f, -48.0f }), 0.6f, 1.0e-4f) && near (goes ({ -48.0f, -48.0f }), 0.5f, 1.0e-4f), "a bar goes both ways");
+    }
+    {
         // a control that is moved by its own value: what it feels is the pointer on the screen
         st::NumberBox moving (p.param ("mix"), &p.undoManager);
         root.addAndMakeVisible (moving);

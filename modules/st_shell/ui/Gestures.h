@@ -57,7 +57,7 @@ private:
 class ValueDrag
 {
 public:
-    enum class Axis { vertical, horizontal };
+    enum class Axis { vertical, horizontal, both };         // both: a bar that lies on its side, to the right or up = more
 
     /** `start` is where the value is (0..1), `pixels` the travel of the whole range (feel::pixelsFor). */
     void begin (juce::Component&, const juce::MouseEvent&, float start, float pixels, Axis = Axis::vertical, bool holdPointer = true);
