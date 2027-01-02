@@ -127,8 +127,18 @@ void ToggleChip::mouseDown (const juce::MouseEvent& e)
     if (! pressAndHold || e.mods.isPopupMenu()) return;
     wasOn = isOn();
     pressedAt = juce::Time::getMillisecondCounterHiRes();
-    beginEdit();                                      // one gesture, and one undo step, from press to release
+    beginEdit();                                      // one gesture from press to release
     setNormalisedDuringEdit (inverted ? 0.0f : 1.0f);
+    StateUndoManager::writePastOf (undo, param);
+}
+
+/** Ends a press. Only a click that has changed something is a step of the history. */
+void ToggleChip::letGo (bool on)
+{
+    if (! gestureActive) return;
+    setNormalisedDuringEdit (on != inverted ? 1.0f : 0.0f);
+    StateUndoManager::writePastOf (undo, param, on != wasOn ? std::optional<float> (param.convertFrom0to1 (wasOn != inverted ? 1.0f : 0.0f)) : std::nullopt);
+    endEdit();
 }
 
 void ToggleChip::mouseUp (const juce::MouseEvent& e)
@@ -136,9 +146,7 @@ void ToggleChip::mouseUp (const juce::MouseEvent& e)
     if (gestureActive)
     {
         const bool held = juce::Time::getMillisecondCounterHiRes() - pressedAt > 350.0;
-        const bool stays = ! held && (getLocalBounds().contains (e.getPosition()) ? ! wasOn : wasOn);
-        setNormalisedDuringEdit (stays != inverted ? 1.0f : 0.0f);
-        endEdit();
+        letGo (! held && (getLocalBounds().contains (e.getPosition()) ? ! wasOn : wasOn));
         return;
     }
     if (e.mods.isPopupMenu()) { showContextMenu ({}); return; }

@@ -41,6 +41,7 @@ class ParameterControl : public juce::Component, public juce::SettableTooltipCli
 {
 public:
     ParameterControl (juce::RangedAudioParameter&, juce::UndoManager* = nullptr);
+    ~ParameterControl() override { endEdit(); }        // (the window can close in the middle of a drag)
 
     juce::RangedAudioParameter& getParameter() noexcept { return param; }
     float getNormalised() const noexcept { return normValue; }

@@ -8,13 +8,15 @@ class ToggleChip : public ParameterControl
 {
 public:
     ToggleChip (juce::RangedAudioParameter&, juce::UndoManager*, const juce::String& text, juce::Colour onColour = {});
+    ~ToggleChip() override { letGo (wasOn); }
 
     void setText (const juce::String& t) { text = t; repaint(); }
     void setIcon (std::optional<icons::Icon> i) { icon = i; repaint(); }
     void setOnColour (juce::Colour c) { onColour = c; repaint(); }
     /** Inverted chips light up when the parameter is OFF (e.g. "bypass" displayed as "active"). */
     void setInverted (bool b) { inverted = b; repaint(); }
-    /** For a listening switch ("Delta"): a click switches it as ever, pressed and held it is on until released. */
+    /** For a listening switch ("Delta"): a click switches it as ever, pressed and held it is on until released (or until the window
+        closes), and that is no step of the undo history. */
     void setPressAndHold (bool b) { pressAndHold = b; }
     /** Hardware-style grey button face (classic style). */
     void setGreyStyle (bool b) { grey = b; repaint(); }
@@ -34,6 +36,7 @@ private:
     std::optional<icons::Icon> icon;
     bool inverted = false, grey = false, flat = false, pressAndHold = false, wasOn = false;
     double pressedAt = 0.0;
+    void letGo (bool on);
 };
 
 //==============================================================================
