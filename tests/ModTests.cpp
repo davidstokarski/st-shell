@@ -968,6 +968,24 @@ void testNumberBoxModulation()
     check (press (false, { 30.0f, 12.0f }) && p.getValue() < 0.5f, "the next one off");
     check (press (true, { 30.0f, 12.0f }) && p.getValue() < 0.5f, "pressed and held it is on until released");
     check (press (false, { 30.0f, 90.0f }) && p.getValue() < 0.5f, "released elsewhere nothing has changed");
+    struct Gestures : juce::AudioProcessorParameter::Listener
+    {
+        int open = 0;
+        void parameterValueChanged (int, float) override {}
+        void parameterGestureChanged (int, bool begins) override { open += begins ? 1 : -1; }
+    } gestures;
+    p.addListener (&gestures);
+    for (const float was : { 0.0f, 1.0f })
+    {
+        p.setValueNotifyingHost (was);
+        auto closing = std::make_unique<st::ToggleChip> (p, &proc.undo, "Delta");
+        closing->setPressAndHold (true);
+        closing->setBounds (0, 0, 60, 24);
+        closing->mouseDown (mouseEvent (*closing, { 30.0f, 12.0f }));
+        closing.reset();
+        check (juce::exactlyEqual (p.getValue(), was) && gestures.open == 0, "gone with the window while it is held: as it was, and no gesture stays open");
+    }
+    p.removeListener (&gestures);
 }
 
 //==============================================================================

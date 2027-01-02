@@ -2402,6 +2402,17 @@ static void testLoudnessMatch()
         check (std::abs (r.match.getGainDb() - 7.96f) < 0.4f, fmt ("and is mended by what is heard (%.2f dB, should be 7.96)", r.match.getGainDb()));
     }
 
+    // a control that swings (automation) costs what it has learned once, not with every step; one that goes far costs all of it
+    {
+        Run r;
+        r.play (10.0, drums (r), squash);
+        const float knew = r.match.getLearned().seconds;
+        for (int i = 0; i < 400; ++i) r.match.expect (i / 20 % 2 == 0 ? 0.05f : -0.05f);
+        check (r.match.getLearned().seconds > 0.45f * knew, fmt ("1 dB to and fro ten times leaves %.1f of ", r.match.getLearned().seconds) + fmt ("%.1f s", knew));
+        for (int i = 0; i < 200; ++i) r.match.expect (0.05f);
+        check (r.match.getLearned().seconds < 0.6f, fmt ("10 dB in small steps leave %.1f s", r.match.getLearned().seconds));
+    }
+
     // a loud part counts at once, a quiet one after a while
     {
         auto at = [] (Run& r, float level) { return [&r, level] (double) { return level * r.noise(); }; };
@@ -2415,6 +2426,18 @@ static void testLoudnessMatch()
         check (r.match.getGainDb() > 5.0f, fmt ("a short quiet moment leaves it (%.2f dB)", r.match.getGainDb()));
         r.play (25.0, at (r, 0.09f), loudIsHalved);
         check (r.match.getGainDb() < 1.0f, fmt ("a long quiet part comes into its own (%.2f dB)", r.match.getGainDb()));
+    }
+
+    // a bang of a third of a second, 40 dB over the music, leaves the music its level; after five seconds of it the gain is soon back
+    for (const double length : { 0.3, 5.0 })
+    {
+        auto at = [] (Run& r, float level) { return [&r, level] (double) { return level * r.noise(); }; };
+        auto limited = [] (float x, double) { return std::clamp (x, -0.25f, 0.25f); };
+        Run r;
+        r.play (10.0, at (r, 0.2f), limited);
+        r.play (length, at (r, 20.0f), limited);
+        const float after = r.play (length < 1.0 ? 10.0 : 7.0, at (r, 0.2f), limited).second, end = r.match.getGainDb();
+        check (std::abs (end) < 1.0f && (length > 1.0 || after < 6.0f), fmt ("after %.1f s of a fault the gain is %.2f dB at the most", length, after) + fmt (" and %.2f dB in the end (0 is right)", end));
     }
 
     // what it has learned is where another one begins, and both of those do the same
@@ -2449,6 +2472,22 @@ static void testLoudnessMatch()
         check (std::abs (s.through ([] (float) { return -3.0f; }) + 3.0f) < 0.01f, "the same gain everywhere is that gain");
         const float half = s.through ([] (float db) { return std::min (0.0f, 0.5f * (-10.0f - db)); });
         check (half < -0.4f && half > -2.0f, fmt ("a curve from the middle on takes some (%.2f dB)", half));
+
+        // a fault counts like loud music, and is forgotten like that
+        {
+            auto f = s;
+            for (int i = 0; i < 200; ++i) f.add (590.0f, std::numeric_limits<float>::infinity(), 0.999f, -60.0f);
+            for (int i = 0; i < 8000; ++i) f.add (-10.0f, 1.0f, 0.999f, -3.0f);
+            check (std::abs (f.middle + 10.0f) < 0.2f && std::abs (f.reachAt (-12.0f, 0.5f) - 0.25f) < 0.01f, fmt ("a fault is forgotten (middle %.2f)", f.middle));
+        }
+
+        // how much of a curve is reached: a guess first, then what there was
+        check (std::abs (s.reachAt (-12.0f, 0.6f) - 0.6f) < 0.001f, "nothing heard yet: the guess");
+        for (int i = 0; i < 2000; ++i) s.add (-10.0f, 1.0f, 0.999f, -4.0f);
+        check (std::abs (s.reachAt (-12.0f, 0.6f) - 0.333f) < 0.01f && std::abs (s.reachAt (0.0f, 0.6f) - 0.6f) < 0.001f, fmt ("a third of it (%.3f); a curve that asks for nothing says nothing", s.reachAt (-12.0f, 0.6f)));
+        s.move (-6.0f, 0.333f, -2.0f, 0.5f);
+        check (std::abs (s.middle + 16.0f) < 0.2f && std::abs (s.reachAt (-6.0f, 0.6f) - 0.333f) < 0.02f, "a control moves the levels, and the share stays");
+        check (LevelSpread::reachFor (1.0f) > 0.85f && LevelSpread::reachFor (100.0f) < 0.45f, "a slow attack reaches less");
     }
 }
 
