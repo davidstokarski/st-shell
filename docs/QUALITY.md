@@ -73,6 +73,7 @@
 - Every control: drag, shift-drag, double-click entry, cmd-click reset (`testing/st_gestures.h` runs both on the whole editor), wheel, right-click menu (native), undo/redo.
   Speeds, Shift and the wheel are checked in the shell (`StShellTests --only feel,pointer,lower`); a display of your own needs one check that
   a notch moves its value by 0.2 dB in the wheel's direction, and one that what the wheel moves away from under the pointer still gets
-  every notch: `st::testing::turnWheel` turns it through the window over a mouse at rest, `checkWheel` over every control there is.
+  every notch: `st::testing::turnWheel` turns it through the window over a mouse at rest
+  (`testing/st_window.h` is a window for tests, on no screen and away from the real pointer), `checkWheel` over every control there is.
   By hand, in a host: the pointer is back where a drag began.
 - Popovers: ×, Esc, reopen shows the correct state.

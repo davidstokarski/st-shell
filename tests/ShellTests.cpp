@@ -7,6 +7,7 @@
 #include <st_shell/testing/st_gestures.h>
 #include <st_shell/testing/st_pictures.h>
 #include <st_shell/testing/st_test_app.h>
+#include <st_shell/testing/st_window.h>
 
 #include <atomic>
 #include <chrono>
@@ -90,75 +91,7 @@ struct Plugin : st::ProcessorBase
 
 bool near (float a, float b, float tolerance = 1.0e-3f) { return std::abs (a - b) <= tolerance; }
 
-/** A window that is on no screen but behaves like the one in front: clicks and the keyboard focus take JUCE's own way. */
-struct Window : juce::Component
-{
-    struct Peer : juce::ComponentPeer
-    {
-        using ComponentPeer::ComponentPeer;
-        using ComponentPeer::localToGlobal;
-        using ComponentPeer::globalToLocal;
-        bool focused = false;
-        juce::Rectangle<int> area { 0, 0, 1000, 300 };
-
-       #if JUCE_LINUX
-        // X11 sets the mouse cursor on the window itself and ends the program when there is none: a real one, never shown
-        struct Hidden : juce::Component
-        {
-            Hidden() { setSize (1, 1); addToDesktop (juce::ComponentPeer::windowIsTemporary); }
-        };
-        Hidden hidden;
-        void* getNativeHandle() const override { return hidden.getWindowHandle(); }
-       #else
-        void* getNativeHandle() const override { return nullptr; }
-       #endif
-        void setVisible (bool) override {}
-        void setTitle (const juce::String&) override {}
-        void setBounds (const juce::Rectangle<int>& b, bool) override { area = b; }
-        juce::Rectangle<int> getBounds() const override { return area; }
-        juce::Point<float> localToGlobal (juce::Point<float> p) override { return p + area.getPosition().toFloat(); }
-        juce::Point<float> globalToLocal (juce::Point<float> p) override { return p - area.getPosition().toFloat(); }
-        void setMinimised (bool) override {}
-        bool isMinimised() const override { return false; }
-        bool isShowing() const override { return true; }
-        void setFullScreen (bool) override {}
-        bool isFullScreen() const override { return false; }
-        void setIcon (const juce::Image&) override {}
-        bool contains (juce::Point<int> p, bool) const override { return area.withZeroOrigin().contains (p); }
-        OptionalBorderSize getFrameSizeIfPresent() const override { return {}; }
-        juce::BorderSize<int> getFrameSize() const override { return {}; }
-        bool setAlwaysOnTop (bool) override { return true; }
-        void toFront (bool) override {}
-        void toBehind (juce::ComponentPeer*) override {}
-        bool isFocused() const override { return focused; }
-        void grabFocus() override { if (! focused) { focused = true; handleFocusGain(); } }
-        void repaint (const juce::Rectangle<int>&) override {}
-        void performAnyPendingRepaintsNow() override {}
-        void setAlpha (float) override {}
-        juce::StringArray getAvailableRenderingEngines() override { return { "None" }; }
-        void textInputRequired (juce::Point<int>, juce::TextInputTarget&) override {}
-    };
-
-    Window()
-    {
-        setBounds (0, 0, 1000, 300);
-        setWantsKeyboardFocus (true);
-        setVisible (true);
-        addToDesktop (juce::ComponentPeer::windowIsTemporary);
-        grabKeyboardFocus();
-    }
-    ~Window() override { deleteAllChildren(); }
-    juce::ComponentPeer* createNewPeer (const juce::DesktopWindowOptions& o) override { return new Peer (*this, o.getStyleFlags()); }
-
-    void click (juce::Component& c, juce::Point<float> p)
-    {
-        static juce::int64 time = juce::Time::currentTimeMillis();
-        const auto at = getLocalPoint (&c, p);
-        using M = juce::ModifierKeys;
-        for (int buttons : { 0, (int) M::leftButtonModifier, 0 })
-            getPeer()->handleMouseEvent (juce::MouseInputSource::InputSourceType::mouse, at, M (buttons), 0.0f, 0.0f, time += 700);
-    }
-};
+using st::testing::Window;
 
 template <class Kind> Kind* childOf (juce::Component& c)
 {
@@ -2804,16 +2737,7 @@ void testFeel()
         window.addAndMakeVisible (scale);
         scale->setBounds (0, 100, 700, 160);
         scale->setArch (318.0f, 2119.0f, 350.0f, 20.0f, 1.0f);
-        auto turnAt = [&] (juce::Point<float> at, int notches)
-        {
-            const auto place = window.getLocalPoint (scale, at);
-            for (int i = 0; i < notches; ++i)
-            {
-                window.getPeer()->handleMouseWheel (juce::MouseInputSource::InputSourceType::mouse, place.translated ((float) (i % 3) - 1.0f, 0.0f), juce::Time::currentTimeMillis(), { 0.0f, 0.25f, false, false, false });
-                st::pumpMessages (0.003);
-                scale->advance (1.0 / 60.0);
-            }
-        };
+        auto turnAt = [&] (juce::Point<float> at, int notches) { turnWheel (*scale, at, notches, [&] { st::pumpMessages (0.003); scale->advance (1.0 / 60.0); }); };
         for (int side : { -1, 1 })
         {
             p.set ("freq", 1000.0f);
