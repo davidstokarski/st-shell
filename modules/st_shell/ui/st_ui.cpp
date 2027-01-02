@@ -1,3 +1,4 @@
+#include "Gestures.cpp"
 #include "Knob.cpp"
 #include "FrequencyScale.cpp"
 #include "Controls.cpp"

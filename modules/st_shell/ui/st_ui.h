@@ -3,6 +3,7 @@
 #include "Animation.h"
 #include "StillPicture.h"
 #include "ModulationZones.h"
+#include "Gestures.h"
 #include "Knob.h"
 #include "FrequencyScale.h"
 #include "Controls.h"
