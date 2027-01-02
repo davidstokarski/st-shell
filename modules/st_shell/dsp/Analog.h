@@ -481,31 +481,28 @@ struct Iron
       transformer  a core that only the lows magnetise, then its soft limit
       diode        logarithmic, uneven, never quite flat
       soft         one even bend without a past, for places that only want a clean (not folding) soft clip
+      solid        a silicon transistor: straight for long, then the rail, a little sooner on one side
 
     prepare() and reset() with the kind to be used; process() is real-time safe. */
 class Colour
 {
 public:
-    enum class Kind { tube, tape, transformer, diode, soft };
+    enum class Kind { tube, tape, transformer, diode, soft, solid };
 
     void prepare (double sampleRate) noexcept
     {
-        tubeSpec = Stage::Spec::make (sampleRate, tubeCurve(), 0.55, 0.35, 8.0, 45.0, 0.5, 30.0);
-        tubeSpec.limit = 0.3f;                          // never far from shape(), however hard it is driven
+        tubeSpec = tubeStage (sampleRate);
         tapeSpec = coating (sampleRate);
-        ironSpec = Iron::Spec::make (sampleRate, 1.5, 120.0, 0.4, 0.06);
-        const double hz[3] = { 4500.0, 1615, 13606 };
-        for (int i = 0; i < 3; ++i) shelfRate[i] = approachHz (hz[i], sampleRate);
-        reset (Kind::tube);
-        reset (Kind::tape);
-        reset (Kind::transformer);
+        ironSpec = core (sampleRate);
+        for (int i = 0; i < 3; ++i) shelfRate[i] = approachHz (shelfHz[i], sampleRate);
+        for (auto kind : { Kind::solid, Kind::soft, Kind::diode, Kind::tube, Kind::tape, Kind::transformer }) reset (kind);   // (works out their curves here, not when they are first heard)
     }
     void reset (Kind kind) noexcept
     {
         stage.reset (tubeSpec);
         magnetic.reset (tapeSpec);
         iron.reset (ironSpec);
-        bend.reset (kind == Kind::diode ? diodeCurve() : kind == Kind::transformer ? windingCurve() : softCurve());
+        bend.reset (kind == Kind::diode ? diodeCurve() : kind == Kind::transformer ? windingCurve() : kind == Kind::solid ? solidCurve() : softCurve());
         shelf[0] = shelf[1] = shelf[2] = 0.0f;
     }
     /** `kind` as given to the last reset(). */
@@ -526,6 +523,7 @@ public:
                 break;
             case Kind::transformer: iron.run (ironSpec, x, n); bend.run (windingCurve(), x, n); break;
             case Kind::diode:       bend.run (diodeCurve(), x, n); break;
+            case Kind::solid:       bend.run (solidCurve(), x, n); break;
             case Kind::soft:
             default:                bend.run (softCurve(), x, n); break;
         }
@@ -539,6 +537,7 @@ public:
             case Kind::tape:        { static const auto s = coating (96000.0); return s.at (x); }
             case Kind::transformer: return windingCurve().at (x);
             case Kind::diode:       return diodeCurve().at (x);
+            case Kind::solid:       return solidCurve().at (x);
             case Kind::soft:
             default:                return softCurve().at (x);
         }
@@ -559,14 +558,24 @@ public:
     }
 
 private:
+    friend class QuietColour;
     static const Curve& tubeCurve() noexcept    { static const Curve c = triode (0.1f, 0.58f); return c; }
     static const Curve& windingCurve() noexcept { static const Curve c = soft (0.06f); return c; }
     static const Curve& diodeCurve() noexcept   { static const Curve c = diodes (0.6f); return c; }
     static const Curve& softCurve() noexcept    { static const Curve c = soft(); return c; }
+    static const Curve& solidCurve() noexcept   { static const Curve c = silicon (0.0f, 1.7f); return c; }
     static Magnetic::Spec coating (double fs) noexcept
     {
         return Magnetic::Spec::make (fs, { 1.8f, 1.2f, 0.8f, 0.5f }, { 0.4f, 0.27f, 0.2f, 0.13f }, { 0.0, 13000.0, 6500.0, 3200.0 }, 0.35, 11000.0, 0.08);
     }
+    static Stage::Spec tubeStage (double fs) noexcept
+    {
+        auto s = Stage::Spec::make (fs, tubeCurve(), 0.55, 0.35, 8.0, 45.0, 0.5, 30.0);
+        s.limit = 0.3f;                                 // never far from shape(), however hard it is driven
+        return s;
+    }
+    static Iron::Spec core (double fs) noexcept { return Iron::Spec::make (fs, 1.5, 120.0, 0.4, 0.06); }
+    static constexpr double shelfHz[3] = { 4500.0, 1615.0, 13606.0 };
     float high (int i, float x) noexcept { shelf[i] += (x - shelf[i]) * shelfRate[i]; return x - shelf[i]; }
 
     Stage::Spec tubeSpec;
@@ -576,6 +585,137 @@ private:
     Magnetic magnetic;
     Iron iron;
     Bend bend;
+    float shelf[3] {}, shelfRate[3] {};
+};
+
+/** What a Colour does to a signal that is too quiet to bend: the eighth of a sample it comes late, the last tenths of a dB
+    in the highs, a tube's cathode in the lows. Colour (g x) / g - QuietColour (x) is what the drive adds and nothing else, for a
+    plug-in that leaves its signal alone and adds only that. One channel, prepare() / reset() / process() as Colour. */
+class QuietColour
+{
+public:
+    void prepare (double sampleRate) noexcept
+    {
+        const auto tube = Colour::tubeStage (sampleRate);
+        follow = tube.follow;
+        followRate = tube.followRate;
+        tape.take (Colour::coating (sampleRate));
+        const auto iron = Colour::core (sampleRate);
+        core.take (iron.core);
+        fluxRate = iron.flux;
+        for (int i = 0; i < 3; ++i) shelfRate[i] = approachHz (Colour::shelfHz[i], sampleRate);
+        reset();
+    }
+    void reset() noexcept
+    {
+        mean = {};
+        tape.reset();
+        core.reset();
+        echo = {};
+        cathode = flux = shelf[0] = shelf[1] = shelf[2] = 0.0f;
+    }
+    void process (Colour::Kind kind, float* x, int n) noexcept
+    {
+        switch (kind)
+        {
+            case Colour::Kind::tube:
+                runTube (x, n);
+                break;
+            case Colour::Kind::tape:
+                for (int i = 0; i < n; ++i)
+                {
+                    const float y = tape.run (x[i] + 1.8f * high (0, x[i])), z = y - 0.550f * high (1, y);
+                    x[i] = z + 1.128f * high (2, z);
+                }
+                break;
+            case Colour::Kind::transformer:
+                for (int i = 0; i < n; ++i)
+                {
+                    flux += (x[i] - flux) * fluxRate;
+                    x[i] += core.run (flux) - flux;
+                }
+                mean.run (x, n);
+                break;
+            case Colour::Kind::diode:
+            case Colour::Kind::solid:
+            case Colour::Kind::soft:
+            default: mean.run (x, n); break;
+        }
+    }
+
+private:
+    /** A Bend that doesn't bend. */
+    struct Mean
+    {
+        float last = 0.0f;
+        Restore restore;
+        float run (float x) noexcept { const float y = restore.run (0.5f * (x + last)); last = x; return y; }
+        Float4 run (Float4 x) noexcept
+        {
+            const Float4 y = restore.run (four (0.5f) * (x + oneBack (four (last), x)));
+            last = lane (x, 3);
+            return y;
+        }
+        void run (float* x, int n) noexcept
+        {
+            int i = 0;
+            for (; i + 4 <= n; i += 4) store4 (x + i, run (load4 (x + i)));
+            for (; i < n; ++i) x[i] = run (x[i]);
+        }
+    };
+    /** The Magnetic below its knee: every layer a straight line, the memory moved by the bias alone. */
+    struct Layers
+    {
+        Float4 share {}, tone {}, played {};
+        float move = 0.0f, memory = 0.0f, held = 0.0f, last = 0.0f;
+        Restore restore;
+
+        void take (const Magnetic::Spec& s) noexcept
+        {
+            const Float4 r = four (1.0f) + s.lean * s.lean;
+            share = s.weight * s.field / (r * squareRoot (r));
+            tone = s.tone;
+            memory = s.memory;
+            move = s.bias * s.grip / (1.0f + s.bias * s.grip);
+        }
+        void reset() noexcept { played = four (0.0f); held = last = 0.0f; restore = {}; }
+        float run (float x) noexcept
+        {
+            const float goal = 0.5f * (x + last);
+            last = x;
+            held += (goal - held) * move;
+            played += (four (goal + memory * (held - goal)) - played) * tone;
+            return restore.run (sum (share * played));
+        }
+    };
+    float high (int i, float x) noexcept { shelf[i] += (x - shelf[i]) * shelfRate[i]; return x - shelf[i]; }
+    /** Stage::run without its grid. */
+    void runTube (float* x, int n) noexcept
+    {
+        auto one = [&] (float& v)
+        {
+            const float y = mean.run (v - cathode);
+            cathode += (follow * echo.heard() - cathode) * followRate;
+            echo.put (y);
+            v = y;
+        };
+        int i = 0;
+        for (; i < n && ! echo.aligned(); ++i) one (x[i]);
+        for (; i + 4 <= n; i += 4)
+        {
+            const Float4 c = four (cathode), dc = (four (follow) * echo.heard4() - c) * four (followRate);
+            cathode += sum (dc);
+            const Float4 y = mean.run (load4 (x + i) - (c + before (dc)));
+            echo.put4 (y);
+            store4 (x + i, y);
+        }
+        for (; i < n; ++i) one (x[i]);
+    }
+
+    Mean mean;
+    Layers tape, core;
+    Echo echo;
+    float follow = 0.0f, followRate = 0.0f, cathode = 0.0f, flux = 0.0f, fluxRate = 0.0f;
     float shelf[3] {}, shelfRate[3] {};
 };
 

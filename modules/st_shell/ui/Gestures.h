@@ -10,6 +10,7 @@ namespace feel
     constexpr float travel = 480.0f;            // pixels for the whole range of a control
     constexpr float dbPerPixel = 0.1f;          // decibels never move faster than this...
     constexpr float longestTravel = 640.0f;     // ...up to this much travel
+    constexpr float pixelsPerOctave = 120.0f;   // a frequency or a Q beside its handle, where the whole range would be too coarse
     constexpr float fine = 0.2f;                // Shift, while dragging
     constexpr float wheelDb = 0.2f;             // one notch of the wheel, for decibels
     constexpr float wheelStep = 0.005f;         // ...and for everything else, of the whole range

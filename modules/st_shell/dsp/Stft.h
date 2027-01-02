@@ -15,6 +15,8 @@
       - Main channels (1–2) are analysed, handed to the frame callback (modifiable) and resynthesised.
       - Side channels (0–4) are analysed only (detectors: dry input, side chain...), and only those
         a callback asks for.
+      - Extra outputs (any number, processSplit() only): spectra a callback fills itself, e.g. the loud bins of one band, and
+        gets back as sound beside the main channels, at the same moment. One that no callback fills costs next to nothing.
       - Spectra hold N/2 + 1 bins (DC..Nyquist). A sine of amplitude A centred on a bin reads
         |X| = A * getSineNormalisation()^-1, i.e. multiply |X| by getSineNormalisation() for amplitude.
 
@@ -32,7 +34,7 @@ public:
     StftProcessor();
     ~StftProcessor();
 
-    void prepare (int fftOrder, int numMainChannels, int numSideChannels = 0);
+    void prepare (int fftOrder, int numMainChannels, int numSideChannels = 0, int numExtraOutputs = 0);
     /** Clears the history. framePhase (samples, any value; taken modulo the hop) brings the first frame that much
         sooner, so frames fall where they did for a signal that used to arrive that much later. */
     void reset (int framePhase = 0) noexcept;
@@ -72,6 +74,14 @@ public:
         if (! sideReady[s]) { analyseSplit (sideIn[s], sideWork[s]); sideReady[s] = true; }
         re = sideWork[s].data();
         im = sideWork[s].data() + N / 2;
+    }
+    /** Callback: the spectrum of an extra output for this frame, empty at first (packed as above). Asking for it makes it sound. */
+    void getExtraSplit (int extra, float*& re, float*& im) noexcept
+    {
+        auto& e = extras[(size_t) extra];
+        if (! e.filled) { std::fill (e.work.begin(), e.work.end(), 0.0f); e.filled = true; }
+        re = e.work.data();
+        im = e.work.data() + N / 2;
     }
 
     /** Processes numSamples in place. `side` may be null when there are no side channels (silence is used
@@ -127,10 +137,11 @@ public:
 
     /** Split-complex variant of process(): eliminates pair interleave/deinterleave on both FFT directions, and when
         `mainEqualsSide01` is true (side[0..nc-1] are bit-identical to io[0..nc-1]) reuses the main forward spectra as
-        side[0..nc-1] so two full FFTs per hop are skipped. The callback must read any side spectra before mutating main. */
+        side[0..nc-1] so two full FFTs per hop are skipped. The callback must read any side spectra before mutating main.
+        `extraOut`: one buffer per extra output, or null. */
     template <typename FrameFn>
     void processSplit (float* const* io, int numChannels, const float* const* side, int numSide, int numSamples,
-                       bool mainEqualsSide01, FrameFn&& onFrame) noexcept
+                       bool mainEqualsSide01, FrameFn&& onFrame, float* const* extraOut = nullptr) noexcept
     {
         const int nc = std::min (numChannels, numMain);
         if (wasSharedMain && ! mainEqualsSide01)
@@ -154,6 +165,18 @@ public:
                 std::copy (x, x + n, mainIn[(size_t) c].data() + at);
                 std::copy (out, out + n, x);
                 std::fill (out, out + n, 0.0f);
+            }
+            for (size_t x = 0; x < extras.size(); ++x)
+            {
+                auto& e = extras[x];
+                float* to = extraOut != nullptr ? extraOut[x] : nullptr;
+                if (e.hopsLeft > 0)
+                {
+                    float* out = e.ring.data() + at;
+                    if (to != nullptr) std::copy (out, out + n, to + done);
+                    std::fill (out, out + n, 0.0f);
+                }
+                else if (to != nullptr) std::fill (to + done, to + done + n, 0.0f);
             }
             const int sStart = mainEqualsSide01 ? nc : 0;
             for (int s = sStart; s < numSideCh; ++s)
@@ -179,6 +202,11 @@ public:
                 sideReady.fill (false);
                 onFrame (*this);
                 for (int c = 0; c < nc; ++c) synthesiseSplit (mainWork[(size_t) c], mainOut[(size_t) c]);
+                for (auto& e : extras)
+                {
+                    if (e.filled) { synthesiseSplit (e.work, e.ring); e.hopsLeft = 4; e.filled = false; }   // a frame sounds for four hops
+                    else if (e.hopsLeft > 0) --e.hopsLeft;
+                }
             }
         }
     }
@@ -191,6 +219,8 @@ private:
     std::vector<float> analysisWinEven, analysisWinOdd, synthWinEven, synthWinOdd;
     std::vector<std::vector<float>> mainIn, mainOut, sideIn, mainWork, sideWork;
     std::array<bool, 4> sideReady {}, sideZero {};
+    struct Extra { std::vector<float> work, ring; int hopsLeft = 0; bool filled = false; };
+    std::vector<Extra> extras;
     bool wasSharedMain = false, sideSharedMain = false;
 
     void windowIn (const std::vector<float>& ring) noexcept;

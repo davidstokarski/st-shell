@@ -231,6 +231,14 @@ namespace icons
                 p.addRectangle (4.0f, 13.8f, 16.0f, 5.6f);
                 break;
 
+            case Icon::drive:   // a wave with flattened tops (saturation)
+                p.startNewSubPath (3.0f, 12.0f);
+                p.cubicTo (3.6f, 8.6f, 3.9f, 6.5f, 5.4f, 6.5f); p.lineTo (9.2f, 6.5f);
+                p.cubicTo (11.0f, 6.5f, 11.3f, 8.6f, 12.0f, 12.0f);
+                p.cubicTo (12.7f, 15.4f, 13.0f, 17.5f, 14.8f, 17.5f); p.lineTo (18.6f, 17.5f);
+                p.cubicTo (20.1f, 17.5f, 20.4f, 15.4f, 21.0f, 12.0f);
+                break;
+
             case Icon::headphones:
                 p.startNewSubPath (5.0f, 15.0f); p.lineTo (5.0f, 12.0f);
                 p.cubicTo (5.0f, 3.0f, 19.0f, 3.0f, 19.0f, 12.0f); p.lineTo (19.0f, 15.0f);

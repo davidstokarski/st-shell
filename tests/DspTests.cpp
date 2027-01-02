@@ -1632,6 +1632,109 @@ void testStft()
     check (rest < 1.0e-3, fmt ("notched sine residual %.2g", rest));
 }
 
+/** Spectra a callback fills itself come back beside the main signal, and change nothing in it. */
+void testStftExtras()
+{
+    std::printf ("StftProcessor, extra outputs\n");
+    constexpr int n = 9000;
+    juce::Random rng (11);
+    std::vector<float> in[2], plain[2], with[2], out[3];
+    for (auto& v : in) { v.resize (n); for (auto& x : v) x = rng.nextFloat() - 0.5f; }
+    for (auto& v : out) v.assign (n, 9.0f);
+    auto run = [&] (int extra, std::vector<float> (&io)[2])
+    {
+        StftProcessor stft;
+        stft.prepare (9, 2, 0, extra);
+        for (int c = 0; c < 2; ++c) io[c] = in[c];
+        for (int pos = 0, k = 1; pos < n; pos += k, k = (k * 5 + 7) % 300 + 1)
+        {
+            k = std::min (k, n - pos);
+            float* x[2] = { io[0].data() + pos, io[1].data() + pos };
+            float* e[3] = { out[0].data() + pos, out[1].data() + pos, out[2].data() + pos };
+            // 0: a copy of the left channel, before its level is changed. 1: now and then. 2: never
+            int frame = pos;
+            stft.processSplit (x, 2, nullptr, 0, k, false, [&] (StftProcessor& s)
+            {
+                const int half = s.getFftSize() / 2;
+                for (int i = 0; i < 2 * half && extra > 0; ++i) { float *re, *im; s.getExtraSplit (0, re, im); re[i] = s.getSplitRe (0)[i]; }
+                if (extra > 1 && frame < 2000) { float *re, *im; s.getExtraSplit (1, re, im); re[3] = 1.0f; }
+                for (int i = 0; i < 2 * half; ++i) s.getSplitRe (0)[i] *= 0.5f;
+            }, extra > 0 ? e : nullptr);
+        }
+    };
+    run (0, plain);
+    run (3, with);
+    double apart = 0.0;
+    for (int c = 0; c < 2; ++c) for (size_t i = 0; i < n; ++i) apart = std::max (apart, (double) std::abs (plain[c][i] - with[c][i]));
+    check (apart < 3.0e-7, fmt ("the main channels don't notice extra outputs (%.2g)", apart));   // (the last bit of a Mac's FFT depends on where in memory it works)
+    double copy = 0.0, late = 0.0, never = 0.0, early = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        if (i >= 1024) copy = std::max (copy, (double) std::abs (out[0][(size_t) i] - in[0][(size_t) (i - 512)]));
+        (i < 2000 ? early : i >= 3000 ? late : never) += i < 2000 || i >= 3000 ? std::abs (out[1][(size_t) i]) : 0.0;
+        never = std::max (never, (double) std::abs (out[2][(size_t) i]));
+    }
+    check (copy < 1.0e-5, fmt ("an extra output is as late as the main ones (%.2g)", copy));
+    check (early > 0.0 && juce::exactlyEqual (late, 0.0) && juce::exactlyEqual (never, 0.0), "an extra output nobody fills is silent");
+}
+
+static void testTransientShaper()
+{
+    std::printf ("TransientShaper\n");
+    constexpr double fs = 48000.0;
+    auto run = [] (const std::vector<float>& x, float hz, float attack, float sustain, int block = 256, bool join = false)
+    {
+        TransientShaper t;
+        t.prepare (fs);
+        t.setFrequency (hz);
+        if (join) t.join();
+        std::vector<float> level (x.size()), g (x.size());
+        for (size_t i = 0; i < x.size(); ++i) level[i] = std::abs (x[i]);
+        for (size_t at = 0; at < x.size(); at += (size_t) block)
+            t.process (level.data() + at, (int) std::min ((size_t) block, x.size() - at), attack, sustain, nullptr, g.data() + at);
+        return g;
+    };
+    auto sine = [] (float hz, float level, int n = 48000)
+    {
+        std::vector<float> x ((size_t) n);
+        for (int i = 0; i < n; ++i) x[(size_t) i] = level * std::sin (6.2831853f * hz * (float) i / (float) fs);
+        return x;
+    };
+    for (float hz : { 30.0f, 50.0f, 120.0f, 1000.0f, 10000.0f })
+    {
+        const auto g = run (sine (hz, 0.3f), hz, 1.0f, 1.0f);
+        float off = 0.0f;
+        for (size_t i = g.size() / 2; i < g.size(); ++i) off = std::max (off, std::abs (gainToDb (g[i])));
+        check (off < 0.1f, fmt ("a steady %.0f Hz stays as it is (%.3f dB)", hz, off));
+        const auto joined = run (sine (hz, 0.3f), hz, 1.0f, 1.0f, 256, true);
+        check (*std::max_element (joined.begin(), joined.end()) < dbToGain (0.5f), fmt ("joining a steady %.0f Hz is no attack (%.2f dB)", hz, gainToDb (*std::max_element (joined.begin(), joined.end()))));
+    }
+    // a struck tone every half second
+    auto hits = [] (float hz, float level)
+    {
+        std::vector<float> x (96000);
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            const float t = (float) (i % 24000) / (float) fs;
+            x[i] = level * std::exp (-t / 0.12f) * std::sin (6.2831853f * hz * t);
+        }
+        return x;
+    };
+    for (float hz : { 60.0f, 1000.0f, 8000.0f })
+    {
+        const auto x = hits (hz, 0.5f), up = run (x, hz, 1.0f, 0.0f), tail = run (x, hz, 0.0f, 1.0f), down = run (x, hz, -1.0f, -1.0f), soft = run (hits (hz, 0.005f), hz, 1.0f, 1.0f), loud = run (x, hz, 1.0f, 1.0f);
+        auto at = [] (const std::vector<float>& g, double ms) { return gainToDb (g[(size_t) (48000 + ms * 48.0)]); };
+        const float most = gainToDb (*std::max_element (up.begin() + 48000, up.begin() + 48000 + 1440));
+        check (most > 9.0f && most <= 12.01f && at (up, 250.0) < 0.5f, fmt ("%.0f Hz: a hit's attack comes up by %.1f dB, its tail by %.1f", hz, most, at (up, 250.0)));
+        check (at (tail, 300.0) > 4.0f && at (tail, 10.0) < 1.0f, fmt ("%.0f Hz: its tail by %.1f dB, the attack by %.1f", hz, at (tail, 300.0), at (tail, 10.0)));
+        check (gainToDb (*std::min_element (down.begin() + 48000, down.begin() + 48000 + 1440)) < -9.0f && at (down, 300.0) < -4.0f, fmt ("%.0f Hz: and down", hz));
+        float apart = 0.0f;
+        for (size_t i = 48000; i < 48000 + 14400; ++i) apart = std::max (apart, std::abs (gainToDb (soft[i]) - gainToDb (loud[i])));
+        check (apart < 2.5f, fmt ("%.0f Hz: 40 dB quieter it does nearly the same (%.2f dB apart)", hz, apart));
+        check (run (x, hz, 1.0f, 1.0f, 7) == loud, "any block size");
+    }
+}
+
 void testConvolver()
 {
     std::printf ("PartitionedConvolver\n");
@@ -1926,8 +2029,8 @@ static void testAnalog()
     using namespace st::dsp::analog;
     using Kind = Colour::Kind;
     std::printf ("\n[analog parts]\n");
-    const Kind kinds[] = { Kind::tube, Kind::tape, Kind::transformer, Kind::diode, Kind::soft };
-    const char* const names[] = { "tube", "tape", "transformer", "diode", "soft" };
+    const Kind kinds[] = { Kind::tube, Kind::tape, Kind::transformer, Kind::diode, Kind::soft, Kind::solid };
+    const char* const names[] = { "tube", "tape", "transformer", "diode", "soft", "solid" };
     constexpr double fs = 96000.0;
     auto tone = [] (double hz, double level, int n = 19200)
     {
@@ -1948,7 +2051,7 @@ static void testAnalog()
         check (std::abs (c.at (0.0f)) < 1.0e-6f && std::abs ((c.at (1.0e-2f) - c.at (-1.0e-2f)) / 2.0e-2f - 1.0f) < 0.01f,
                fmt ("curve: 0 stays 0, slope 1 (%.5f)", (c.at (1.0e-2f) - c.at (-1.0e-2f)) / 2.0e-2f));
 
-    for (int k = 0; k < 5; ++k)
+    for (int k = 0; k < 6; ++k)
     {
         const auto kind = kinds[k];
         // quiet: as if it was not there
@@ -1984,6 +2087,30 @@ static void testAnalog()
         const auto silent = run (kind, std::vector<float> (4800, 0.0f));
         check (*std::max_element (silent.begin(), silent.end()) < 1.0e-7f && *std::min_element (silent.begin(), silent.end()) > -1.0e-7f, fmt ("%s: silence stays silent", names[k]));
     }
+
+    // the quiet twin: nothing is left of a quiet signal at any rate, and with drive only what the drive adds
+    for (double rate : { 44100.0, 48000.0, 96000.0, 192000.0 })
+        for (int k = 0; k < 6; ++k)
+        {
+            double worst = 0.0;
+            for (double hz : { 30.0, 100.0, 1000.0, 7000.0, 16000.0 })
+            {
+                std::vector<float> x ((size_t) (0.3 * rate));
+                for (size_t i = 0; i < x.size(); ++i) x[i] = (float) (0.001 * std::sin (6.283185307179586 * hz * (double) i / rate));
+                auto y = x;
+                Colour c;
+                QuietColour q;
+                c.prepare (rate); c.reset (kinds[k]);
+                q.prepare (rate);
+                for (size_t at = 0; at < x.size(); at += 100)
+                {
+                    c.process (kinds[k], x.data() + at, (int) std::min<size_t> (100, x.size() - at));
+                    q.process (kinds[k], y.data() + at, (int) std::min<size_t> (100, x.size() - at));
+                }
+                for (size_t i = 0; i < x.size(); ++i) worst = std::max (worst, (double) std::abs (x[i] - y[i]) / 0.001);
+            }
+            check (toDb (worst) < -55.0, fmt ("%s at %.0f Hz: a quiet signal and its twin differ by %.1f dB", names[k], rate, toDb (worst)));
+        }
 
     // tape: loud highs give way, loud mids much less. Tube: the second harmonic grows into the note
     auto loss = [&] (double hz) { return toDb (toneLevel (run (Kind::tape, tone (hz, 0.7)), hz, fs) / 0.7); };
@@ -2347,6 +2474,8 @@ int main (int argc, char** argv)
         { "cutsAnalog", [] { testCutsNeat (st::dsp::eq::CutStyle::analog); } },
         { "convolver", testConvolver },
         { "stft", testStft },
+        { "stftExtras", testStftExtras },
+        { "transientShaper", testTransientShaper },
         { "fastForms", testFastForms },
         { "analog", testAnalog },
         { "loudnessMatch", testLoudnessMatch },

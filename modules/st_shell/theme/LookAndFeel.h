@@ -12,7 +12,7 @@ namespace icons
         undo, redo, gear, power, copy, plus, close, save, folder,
         menu, dice, link, solo, mute, info, resize, swap, star, trash,
         pencil, headphones, scissors, stereoLink, bars, chevronsRight, chevronsLeft, sidechain, gears, tilt, multiview, lock, unlock,
-        piano, dynamics, split, sliders, rows
+        piano, dynamics, split, sliders, rows, drive
     };
 
     juce::Path path (Icon);   // stroke path in a 24x24 box
