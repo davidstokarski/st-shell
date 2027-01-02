@@ -100,7 +100,8 @@ float ValueDrag::move (const juce::MouseEvent& e)
         by -= e.eventComponent->getLocalPoint (nullptr, origin);
         origin = now;
     }
-    step = (axis == Axis::vertical ? by.x * feel::sideways - by.y : by.x) * (e.mods.isShiftDown() ? feel::fine : 1.0f) / pixels;
+    const float across = axis == Axis::vertical ? feel::sideways : 1.0f, up = axis == Axis::horizontal ? 0.0f : 1.0f;
+    step = (by.x * across - by.y * up) * (e.mods.isShiftDown() ? feel::fine : 1.0f) / pixels;
     return position = juce::jlimit (0.0f, 1.0f, position + step);
 }
 

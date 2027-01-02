@@ -2540,6 +2540,25 @@ void testFeel()
         check (near (p.plain ("mix"), 53.5f, 0.01f), "sideways counts a third (" + juce::String (p.plain ("mix")) + ")");
     }
     {
+        // a bar that fills from the left takes both ways alike
+        struct Bar : juce::Component
+        {
+            st::ValueDrag drag;
+            float value = 0.5f;
+            void mouseDown (const juce::MouseEvent& e) override { drag.begin (*this, e, value, st::feel::travel, st::ValueDrag::Axis::both); }
+            void mouseDrag (const juce::MouseEvent& e) override { value = drag.move (e); }
+            void mouseUp (const juce::MouseEvent& e) override { drag.end (e); }
+        } bar;
+        root.addAndMakeVisible (bar);
+        bar.setBounds (600, 200, 100, 24);
+        dragBy (bar, { 50.0f, 12.0f }, { 48.0f, 0.0f });
+        const float right = bar.value;
+        dragBy (bar, { 50.0f, 12.0f }, { 0.0f, -48.0f });
+        const float upward = bar.value;
+        dragBy (bar, { 50.0f, 12.0f }, { -48.0f, 48.0f }, [] (int) { return true; });
+        check (near (right, 0.6f, 1.0e-4f) && near (upward, 0.7f, 1.0e-4f) && near (bar.value, 0.66f, 1.0e-4f), "a bar: right and up count alike, Shift a fifth");
+    }
+    {
         // a control that is moved by its own value: what it feels is the pointer on the screen
         st::NumberBox moving (p.param ("mix"), &p.undoManager);
         root.addAndMakeVisible (moving);
