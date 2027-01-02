@@ -2549,6 +2549,156 @@ static void testLoudnessMatch()
     }
 }
 
+/** A sung note (harmonics of f) of `seconds` at a level in dB, appended to x. */
+static void sing (std::vector<float>& x, double fs, double seconds, double levelDb, double f = 220.0)
+{
+    std::vector<double> note ((size_t) (seconds * fs));
+    double power = 0.0;
+    for (size_t i = 0; i < note.size(); ++i)
+    {
+        const double t = (double) i / fs;
+        for (int k = 1; k <= 12; ++k) note[i] += std::sin (kTwoPi * f * k * t) / (k * k);
+        power += note[i] * note[i];
+    }
+    const double scale = std::pow (10.0, levelDb / 20.0) * std::sqrt (0.5) / std::sqrt (power / (double) note.size());
+    for (size_t i = 0; i < note.size(); ++i)
+        x.push_back ((float) (note[i] * scale * std::min (1.0, std::min ((double) i, (double) (note.size() - i)) / (0.01 * fs))));
+}
+
+static void breathe (std::vector<float>& x, double fs, double seconds, double levelDb)
+{
+    std::mt19937 rng (3);
+    std::normal_distribution<float> noise;
+    Biquad hp;
+    hp.prepare (1);
+    hp.setParameters (BiquadType::highPass, fs, 2500.0, 0.7);
+    std::vector<float> air ((size_t) (seconds * fs));
+    double power = 0.0;
+    for (auto& v : air) { v = hp.processSample (0, noise (rng)); power += v * v; }
+    const float scale = (float) (std::pow (10.0, levelDb / 20.0) * std::sqrt (0.5) / std::sqrt (power / (double) air.size()));
+    for (size_t i = 0; i < air.size(); ++i) x.push_back (air[i] * scale * (float) std::min (1.0, std::min ((double) i, (double) (air.size() - i)) / (0.03 * fs)));
+}
+
+static void testLevelRider()
+{
+    std::printf ("LevelRider\n");
+    auto rest = [] (std::vector<float>& x, double fs, double seconds) { x.insert (x.end(), (size_t) (seconds * fs), 0.0f); };
+    auto run = [] (const std::vector<float>& x, double fs, const LevelRiderSettings& s, int block = 64)
+    {
+        LevelRider r;
+        r.prepare (fs);
+        r.setSettings (s);
+        std::vector<float> g (x.size());
+        for (size_t i = 0; i < x.size(); i += (size_t) block) r.process (x.data() + i, nullptr, g.data() + i, (int) std::min ((size_t) block, x.size() - i));
+        return g;
+    };
+    auto at = [] (const std::vector<float>& g, double fs, double t) { return toDb (g[std::min (g.size() - 1, (size_t) (t * fs))]); };
+
+    for (double fs : { 44100.0, 48000.0, 96000.0, 192000.0 })
+    {
+        LevelRiderSettings s;
+        std::vector<float> x;
+        for (double db : { -22.0, -13.0, -18.0, -35.0, -5.0 }) { sing (x, fs, 1.5, db); rest (x, fs, 0.5); }
+        const auto g = run (x, fs, s);
+        const double want[] = { 4.0, -5.0, 0.0, 6.0, -8.0 };
+        for (int i = 0; i < 5; ++i) check (std::abs (at (g, fs, 2.0 * i + 1.3) - want[i]) < 0.35, fmt ("%g Hz: note %d is ridden by %+.2f dB (%+.1f)", fs, i, at (g, fs, 2.0 * i + 1.3), want[i]));
+        check (std::abs (at (g, fs, 2.25) + 5.0) < 1.2, fmt ("%g Hz: a phrase is caught within a quarter of a second (%+.2f dB)", fs, at (g, fs, 2.25)));
+        double lo = 0.0, hi = 0.0, jump = 0.0;
+        for (size_t i = 0; i < g.size(); ++i) { lo = std::min (lo, toDb (g[i])); hi = std::max (hi, toDb (g[i])); if (i > 0) jump = std::max (jump, std::abs ((double) g[i] - g[i - 1])); }
+        check (lo > -8.01 && hi < 6.01, fmt ("%g Hz: within its range (%.2f .. %.2f dB)", fs, lo, hi));
+        check (jump < 0.002 * 48000.0 / fs, fmt ("%g Hz: no jumps (%.5f)", fs, jump));
+    }
+
+    const double fs = 48000.0;
+    {
+        // broken samples do no harm, and the next phrase is ridden as ever
+        LevelRiderSettings s;
+        std::vector<float> x;
+        sing (x, fs, 1.5, -22.0);
+        x[30000] = std::numeric_limits<float>::quiet_NaN();
+        x[40000] = std::numeric_limits<float>::infinity();
+        rest (x, fs, 0.5);
+        sing (x, fs, 1.5, -13.0);
+        const auto g = run (x, fs, s);
+        bool finite = true;
+        for (float v : g) finite = finite && std::isfinite (v);
+        check (finite && std::abs (at (g, fs, 3.3) + 5.0) < 0.35, fmt ("after NaN and Inf it still rides (%+.2f dB)", at (g, fs, 3.3)));
+    }
+    LevelRiderSettings s;
+    {
+        std::vector<float> x;
+        for (double db : { -24.0, -12.0 }) { sing (x, fs, 0.9, db); rest (x, fs, 0.4); }
+        const auto a = run (x, fs, s, 64);
+        bool same = true;
+        for (int block : { 1, 7, 333, 2048 }) same &= run (x, fs, s, block) == a;
+        check (same, "the block size makes no difference");
+    }
+    {
+        // accents inside a phrase stay
+        std::vector<float> x;
+        for (int i = 0; i < 12; ++i) sing (x, fs, 0.12, i % 2 == 0 ? -16.0 : -21.0);
+        const auto g = run (x, fs, s);
+        double lo = 99.0, hi = -99.0;
+        for (double t = 0.7; t < 1.4; t += 0.001) { lo = std::min (lo, at (g, fs, t)); hi = std::max (hi, at (g, fs, t)); }
+        check (hi - lo < 1.0, fmt ("syllables 5 dB apart keep their accents (the ride moves by %.2f dB)", hi - lo));
+    }
+    {
+        std::vector<float> x;
+        sing (x, fs, 1.5, -24.0);
+        rest (x, fs, 0.05);
+        breathe (x, fs, 0.45, -38.0);
+        rest (x, fs, 0.05);
+        sing (x, fs, 1.5, -24.0);
+        check (at (run (x, fs, s), fs, 1.9) < 0.5, fmt ("a breath is not lifted (%+.2f dB)", at (run (x, fs, s), fs, 1.9)));
+        check (std::abs (at (run (x, fs, s), fs, 3.0) - 6.0) < 0.3, "what comes after it is");
+        auto t = s;
+        t.leaveBreaths = false;
+        check (at (run (x, fs, t), fs, 1.9) > 5.0, fmt ("unless breaths are ridden, too (%+.2f dB)", at (run (x, fs, t), fs, 1.9)));
+    }
+    {
+        // an s inside a phrase holds the fader
+        std::vector<float> x;
+        sing (x, fs, 1.5, -22.0);
+        breathe (x, fs, 0.12, -20.0);
+        sing (x, fs, 1.0, -22.0);
+        const auto g = run (x, fs, s);
+        check (std::abs (at (g, fs, 1.6) - at (g, fs, 1.45)) < 0.5, fmt ("an s leaves the ride alone (%+.2f, %+.2f dB)", at (g, fs, 1.45), at (g, fs, 1.6)));
+    }
+    {
+        std::vector<float> x;
+        sing (x, fs, 1.5, -24.0);
+        rest (x, fs, 3.0);
+        auto t = s;
+        t.holdMs = 800.0f;
+        const auto g = run (x, fs, t);
+        check (at (g, fs, 2.2) > 5.7, fmt ("the hold holds (%+.2f dB)", at (g, fs, 2.2)));
+        check (at (g, fs, 4.4) < 0.5, fmt ("and then lets go (%+.2f dB)", at (g, fs, 4.4)));
+    }
+    {
+        // room noise is not ridden, at the highest sensitivity it is
+        std::vector<float> x;
+        sing (x, fs, 3.0, -52.0, 150.0);
+        check (std::abs (at (run (x, fs, s), fs, 2.9)) < 0.01, "far below the target nothing moves");
+        auto t = s;
+        t.sensitivity = 1.0f;
+        check (at (run (x, fs, t), fs, 2.9) > 5.5, "with more sensitivity it does");
+    }
+    {
+        std::vector<float> x;
+        sing (x, fs, 2.0, -24.0);
+        auto slow = s, quick = s;
+        slow.speedMs = 1500.0f;
+        quick.speedMs = 40.0f;
+        check (at (run (x, fs, quick), fs, 0.12) > 5.0 && at (run (x, fs, slow), fs, 0.12) < 2.5, "the speed makes it quick or slow");
+        LevelRider r;
+        r.prepare (fs);
+        r.setTargetShiftDb (-3.0f);
+        std::vector<float> g (x.size());
+        r.process (x.data(), x.data(), g.data(), (int) x.size());
+        check (std::abs (at (g, fs, 1.9) - 3.0) < 0.3, "the target can be moved");
+    }
+}
+
 /** Without arguments all of it; with names (see below) only those parts, so that several runs can share the work. */
 int main (int argc, char** argv)
 {
@@ -2561,6 +2711,7 @@ int main (int argc, char** argv)
         { "crossoverImpulse", testCrossoverImpulse },
         { "crossoverSweep", testCrossoverSweep },
         { "compressor", testCompressor },
+        { "levelRider", testLevelRider },
         { "oversampler", testOversampler },
         { "eqDesign", testEqDesign },
         { "eqStability", testEqStability },

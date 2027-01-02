@@ -4,6 +4,7 @@
 #include "Crossover.cpp"
 #include "Dynamics.cpp"
 #include "Oversampler.cpp"
+#include "LevelRider.cpp"
 #include "Reverb.cpp"
 #include "EqDesign.cpp"
 #include "Convolver.cpp"

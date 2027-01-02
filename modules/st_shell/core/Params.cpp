@@ -207,20 +207,20 @@ juce::AudioParameterFloatAttributes ratioAttributes()
 
 std::unique_ptr<juce::AudioParameterFloat> makeFloat (const juce::String& id, const juce::String& name,
                                                       juce::NormalisableRange<float> range, float def,
-                                                      juce::AudioParameterFloatAttributes attrs)
+                                                      juce::AudioParameterFloatAttributes attrs, int versionHint)
 {
-    return std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name, range, def, attrs);
+    return std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, versionHint }, name, range, def, attrs);
 }
 
-std::unique_ptr<juce::AudioParameterBool> makeBool (const juce::String& id, const juce::String& name, bool def)
+std::unique_ptr<juce::AudioParameterBool> makeBool (const juce::String& id, const juce::String& name, bool def, int versionHint)
 {
-    return std::make_unique<juce::AudioParameterBool> (juce::ParameterID { id, 1 }, name, def);
+    return std::make_unique<juce::AudioParameterBool> (juce::ParameterID { id, versionHint }, name, def);
 }
 
 std::unique_ptr<juce::AudioParameterChoice> makeChoice (const juce::String& id, const juce::String& name,
-                                                        const juce::StringArray& choices, int def)
+                                                        const juce::StringArray& choices, int def, int versionHint)
 {
-    return std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { id, 1 }, name, choices, def);
+    return std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { id, versionHint }, name, choices, def);
 }
 
 } // namespace st::params

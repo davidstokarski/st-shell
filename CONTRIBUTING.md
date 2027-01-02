@@ -7,7 +7,7 @@ Thanks for your interest! These notes apply to **ST Shell** and every plugin bui
 [ST Master](https://github.com/davidstokarski/st-master), [ST MB](https://github.com/davidstokarski/st-mb), [ST Vox](https://github.com/davidstokarski/st-vox),
 [ST DN](https://github.com/davidstokarski/st-dn), [ST AG](https://github.com/davidstokarski/st-ag),
 [ST Synth](https://github.com/davidstokarski/st-synth), [ST Guitar](https://github.com/davidstokarski/st-guitar),
-[ST Bass](https://github.com/davidstokarski/st-bass), [ST Trust](https://github.com/davidstokarski/st-trust)).
+[ST Bass](https://github.com/davidstokarski/st-bass), [ST Trust](https://github.com/davidstokarski/st-trust), [ST Rider](https://github.com/davidstokarski/st-rider)).
 
 ## How changes land
 

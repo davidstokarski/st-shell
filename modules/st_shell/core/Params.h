@@ -59,13 +59,14 @@ juce::AudioParameterFloatAttributes percentAttributes (bool bipolar = false);
 juce::AudioParameterFloatAttributes msAttributes();
 juce::AudioParameterFloatAttributes ratioAttributes();
 
-/** Builders. All parameters use version hint 1 so hosts keep automation across updates. */
+/** Builders. The parameters of a first release have version hint 1 and keep it, so hosts keep automation across updates. Those a
+    later version adds get a higher one: the parameter list of an Audio Unit is sorted by it, and the old ones stay where they are. */
 std::unique_ptr<juce::AudioParameterFloat> makeFloat (const juce::String& id, const juce::String& name,
                                                       juce::NormalisableRange<float> range, float def,
-                                                      juce::AudioParameterFloatAttributes attrs = {});
-std::unique_ptr<juce::AudioParameterBool>  makeBool (const juce::String& id, const juce::String& name, bool def);
+                                                      juce::AudioParameterFloatAttributes attrs = {}, int versionHint = 1);
+std::unique_ptr<juce::AudioParameterBool>  makeBool (const juce::String& id, const juce::String& name, bool def, int versionHint = 1);
 std::unique_ptr<juce::AudioParameterChoice> makeChoice (const juce::String& id, const juce::String& name,
-                                                        const juce::StringArray& choices, int def);
+                                                        const juce::StringArray& choices, int def, int versionHint = 1);
 
 /** Cached raw-value pointer for fast audio-thread reads. */
 struct Ref
