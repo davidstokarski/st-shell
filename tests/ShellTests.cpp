@@ -2230,6 +2230,23 @@ void testGone()
         check (isOn() != inverted, "which undo takes back");
     }
 
+    // a menu's action arrives a message later: not without the control the menu was opened from
+    {
+        int ran = 0;
+        auto owner = std::make_unique<juce::Component>();
+        juce::PopupMenu menu, sub;
+        sub.addItem ("Inside", [&ran] { ++ran; });
+        menu.addItem ("Item", [&ran] { ++ran; });
+        menu.addItem (7, "Only an ID");
+        menu.addSubMenu ("More", sub);
+        st::tieActionsTo (*owner, menu);
+        auto runAll = [&menu] { int n = 0; for (juce::PopupMenu::MenuItemIterator it (menu, true); it.next();) if (const auto& a = it.getItem().action) { a(); ++n; } return n; };
+        const int items = runAll(), before = ran;
+        owner.reset();
+        runAll();
+        check (items == 2 && before == 2 && ran == 2, "the actions of a menu end with the control it belongs to");
+    }
+
     // two edits right after another that begin their steps themselves, as a display does
     p.settle();
     p.undoManager.beginNewTransaction ("First");
@@ -2695,6 +2712,8 @@ void testFeel()
         p.settle();
         const bool first = notch ({ 10.0f, 10.0f }), second = notch ({ 11.0f, 10.0f }), moved = notch ({ 30.0f, 10.0f }), after = notch ({ 30.0f, 10.0f });
         check (! first && second && ! moved && after, "a turn goes on while the pointer stays");
+        const bool rests = wheel.goesOn (mouseEvent (root, { 31.0f, 10.0f })), leaves = wheel.goesOn (mouseEvent (root, { 40.0f, 10.0f })), near2 = wheel.goesOn (mouseEvent (root, { 41.0f, 10.0f }));
+        check (rests && ! leaves && ! near2, "and is over once it has left, also for the mouse moves that follow");
         check (near (p.plain ("gain"), 0.5f) && p.steps() == 1, "it ends at the limits it is given (" + juce::String (p.plain ("gain")) + ")");
         turn (knob, controls[0].at, up);
         check (! wheel.goesOn (mouseEvent (root, { 30.0f, 10.0f })), "another control in between ends it");

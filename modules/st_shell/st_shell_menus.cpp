@@ -13,6 +13,7 @@ void showMenu (juce::PopupMenu menu, juce::Component* target, std::function<void
     auto opts = juce::PopupMenu::Options();
     if (target != nullptr)
     {
+        tieActionsTo (*target, menu);
         opts = opts.withDeletionCheck (*target);
         if (! atMouse)
             opts = opts.withTargetComponent (target).withMinimumWidth (target->getWidth());

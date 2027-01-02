@@ -161,6 +161,7 @@ void showMenu (juce::PopupMenu menu, juce::Component* target, std::function<void
     juce::Component::SafePointer<juce::Component> safe (target);
     juce::Component::SafePointer<juce::Component> under (juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse());
     const bool hadTarget = target != nullptr;
+    if (hadTarget) tieActionsTo (*target, menu);
 
     juce::MessageManager::callAsync ([pending = std::move (menu), safe, under, hadTarget, cb = std::move (onResult), atMouse, mouse]() mutable
     {

@@ -129,9 +129,9 @@ void ValueDrag::end (const juce::MouseEvent& e)
 //==============================================================================
 bool WheelTurn::begins (const void* what)
 {
-    const double now = juce::Time::getMillisecondCounterHiRes();
-    const bool same = current == this && subject == what && now - lastTime < pauseMs;
-    lastTime = now;
+    const bool same = isOn() && subject == what;
+    lastTime = juce::Time::getMillisecondCounterHiRes();
+    left = false;
     current = this;
     subject = what;
     if (! same) parts = 0.0f;
@@ -142,12 +142,13 @@ bool WheelTurn::goesOn (const juce::MouseEvent& e)
 {
     if (isResting (e)) return true;
     place = e.position;
+    left = true;
     return false;
 }
 
 bool WheelTurn::isResting (const juce::MouseEvent& e) const noexcept
 {
-    return current == this && juce::Time::getMillisecondCounterHiRes() - lastTime < pauseMs && e.position.getDistanceFrom (place) < 4.0f;
+    return ! left && isOn() && e.position.getDistanceFrom (place) < 4.0f;
 }
 
 int WheelTurn::entries (const void* what, float steps)
