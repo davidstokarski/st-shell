@@ -2,6 +2,7 @@
 
 #include "BlockFilter.h"
 #include "Utils.h"
+#include "../core/LevelHistory.h"
 
 namespace st::dsp
 {
@@ -50,7 +51,7 @@ public:
     void start (const Learned& from) noexcept
     {
         for (auto& f : filters) f = {};
-        sums[0] = sums[1] = lastPower = drift = furthest = tooLoud = 0.0;
+        sums[0] = sums[1] = lastPower = drift = furthest = waits = tooLoud = 0.0;
         inBlock = 0;
         seconds = std::clamp ((double) from.seconds, 0.0, memory);
         recent = powerOf (from.levelDb);
@@ -87,8 +88,10 @@ public:
     }
 
     /** A control moves and will change the processed level by `db`: the gain follows at once, and what was heard before counts for
-        less the more it is. `doubt`: for what nobody can foresee, 1 = the old measurement says nothing any more. */
-    void expect (float db, float doubt = 0.0f) noexcept
+        less the more it is. `doubt`: for what nobody can foresee, 1 = the old measurement says nothing any more. `onItsWay`: seconds
+        of sound that a large change needs to arrive (an attack, a release). Until then only too much is learned, and as 2 dB at most:
+        what slips through meanwhile would count for a long time. */
+    void expect (float db, float doubt = 0.0f, float onItsWay = 0.0f) noexcept
     {
         if (seconds <= 0.0) return;
         processed *= std::pow (10.0, 0.1 * (double) db);
@@ -97,6 +100,7 @@ public:
         drift += db;
         const double further = std::max (0.0, std::abs (drift) - furthest);
         furthest += further;
+        waits = std::max (waits, (double) onItsWay * std::min (1.0, std::max (further / 3.0, (double) doubt)));
         const double share = std::exp (-0.7 * further) * (1.0 - std::clamp ((double) doubt, 0.0, 1.0));
         const double now = std::max (seconds * share, std::min (seconds, 0.5)), scale = now / seconds;
         seconds = now;
@@ -125,6 +129,7 @@ private:
     double recent = 0.0;                                         // mean square of the last three seconds
     double tooLoud = 0.0;                                        // seconds
     double drift = 0.0, furthest = 0.0;                          // dB that were expected, not measured, since what it goes by
+    double waits = 0.0;                                          // seconds until what was expected is there
     float gainDb = 0.0f;
 
     static double powerOf (float lufs) noexcept { return std::pow (10.0, 0.1 * ((double) lufs + 0.691)); }
@@ -163,6 +168,12 @@ private:
     void learn (double before, double after) noexcept
     {
         if (before <= floor() || ! std::isfinite (before + after)) return;
+        if (std::exchange (waits, std::max (0.0, waits - blockSeconds)) > 0.5 * blockSeconds)      // (the steps of an automation are too small for it)
+        {
+            const double most = 1.6 * before * std::pow (10.0, -0.1 * (double) gainDb);
+            if (after < most) return;
+            after = most;
+        }
         if (seconds > 0.0)
         {
             // a bang (a fault, feedback) is one moment like any other, however loud: what it needs, the music after it doesn't
@@ -241,12 +252,78 @@ struct LevelSpread
 
     /** What `reach` is likely to be, for a compressor that hasn't done anything yet (between drums and a dense mix). */
     static float reachFor (float attackMs) noexcept { return 1.0f / (1.0f + std::pow (std::max (0.0f, attackMs) / 50.0f, 0.6f)); }
-    /** What it is, where the curve asks for `askedDb`; `guess` as long as the curve has asked for nothing. */
-    float reachAt (float askedDb, float guess) const noexcept
+    /** The same from what its detector has heard (the last three seconds of its history, from frame `since` on, around these levels): an
+        attack and a release following the curve over it. Rather a little less, so that a make-up gain that goes by it isn't too loud.
+        0 = too little was heard, or the curve asks for next to nothing. `feedback`: it hears what it does itself, and gets there
+        sooner by that. */
+    template <typename Gain>
+    float reachIn (const LevelHistory& history, std::uint32_t since, Gain&& gainDb, float attackMs, float releaseMs, bool feedback = false) const noexcept
     {
-        const float known = reach > 0.0f ? reach : guess;
+        constexpr int most = 400, points = 12;
+        constexpr float quiet = -60.0f, step = 4.0f;
+        const double rate = history.getFrameRate() * 0.5;                                // (two frames are one here)
+        std::uint32_t end = history.getWritten();
+        for (const auto first = end - std::min (end - since, (std::uint32_t) LevelHistory::kSize - 2 * most); end != first && history.read (end - 1).detDb <= quiet;) --end;
+        const int pairs = std::min ({ most, (int) (3.0 * rate), (int) ((end - since) / 2) });
+        std::array<float, most> heard, power;
+        float loudest = quiet, sum = 0.0f, mean = 0.0f;
+        int loud = 0;
+        for (int i = 0; i < pairs; ++i)
+        {
+            const std::uint32_t at = end - 2 * (std::uint32_t) (pairs - i);
+            const float level = std::min (std::max (history.read (at).detDb, history.read (at + 1).detDb), 12.0f);
+            heard[(size_t) i] = level;
+            power[(size_t) i] = level > quiet ? fastDbToGain (2.0f * level) : 0.0f;
+            loudest = std::max (loudest, level);
+            sum += power[(size_t) i];
+            mean += power[(size_t) i] * level;
+            loud += level > quiet ? 1 : 0;
+        }
+        if ((double) loud < 0.5 * rate) return 0.0f;
+
+        // the curve over the 44 dB that count. In a pair of frames the level is at its peak for a part of the time only, and far below
+        // it for the rest
+        constexpr float atPeak = 0.4f, below = 9.0f;
+        const float lowest = loudest - step * (float) (points - 1), moved = middle - mean / sum, ms = (float) (1000.0 / rate);
+        std::array<float, points> curve;
+        for (int i = 0; i < points; ++i) curve[(size_t) i] = gainDb (lowest + step * (float) i + moved);
+        struct Share { float attack, release; };
+        std::array<std::array<Share, points>, 2> shares;
+        for (size_t i = 0; i < points; ++i)
+        {
+            const float slope = (curve[std::min (i + 1, (size_t) points - 1)] - curve[i == 0 ? 0 : i - 1]) / (2.0f * step);
+            const float time = -ms * (feedback ? 1.0f / std::clamp (1.0f + slope, 0.2f, 1.0f) : 1.0f);
+            for (size_t part = 0; part < 2; ++part)
+                shares[part][i] = { 1.0f - std::exp (time * (part == 0 ? atPeak : 1.0f - atPeak) / std::max (0.01f, attackMs)),
+                                    1.0f - std::exp (time * (part == 0 ? atPeak : 1.0f - atPeak) / std::max (0.01f, releaseMs)) };
+        }
+        float gain = 0.0f, asked = 0.0f, reached = 0.0f;
+        auto follow = [&] (float level, size_t part)
+        {
+            const float at = std::max (0.0f, (level - lowest) * (0.9999f / step));
+            const auto i = std::min ((size_t) at, (size_t) points - 2);
+            const float target = curve[i] + (at - (float) i) * (curve[i + 1] - curve[i]);
+            const auto& share = shares[part][i];
+            gain += (std::abs (target) > std::abs (gain) ? share.attack : share.release) * (target - gain);
+            return target;
+        };
+        for (int i = 0; i < pairs; ++i)
+        {
+            const float before = gain, wanted = follow (heard[(size_t) i], 0), there = gain;
+            follow (heard[(size_t) i] - below, 1);
+            asked += power[(size_t) i] * fastDbToGain (2.0f * wanted);
+            reached += power[(size_t) i] * fastDbToGain (0.5f * (before + there) + gain);
+        }
+        if (std::abs (powerToDb (asked / sum)) < 0.5f) return 0.0f;
+        return std::clamp (0.97f * powerToDb (reached / sum) / powerToDb (asked / sum), 0.05f, 1.1f);
+    }
+    /** What it is, where the curve asks for `askedDb`; `guess` as long as the curve has asked for nothing. `elsewhere`: for another
+        place on the curve, about which a few dB of gain say little. */
+    float reachAt (float askedDb, float guess, bool elsewhere = false) const noexcept
+    {
+        const float known = reach > 0.0f ? reach : guess, trust = elsewhere ? 50.0f : 1.0f;
         if (gainedWeight <= 0.0f) return known;
-        return std::clamp ((powerToDb (gained) * askedDb + known) / (askedDb * askedDb + 1.0f), 0.05f, 1.2f);
+        return std::clamp ((powerToDb (gained) * askedDb + trust * known) / (askedDb * askedDb + trust), 0.05f, 1.2f);
     }
     /** A control has moved: the levels are `shiftDb` higher, and the gain is going to be `gainDb`. `trust`: what the measurement of
         it still counts, 0..1. */

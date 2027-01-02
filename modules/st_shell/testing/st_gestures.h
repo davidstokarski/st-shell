@@ -5,6 +5,7 @@
 // The wheel under a mouse at rest: what it turns may move away, and it has to stay with it.
 //   st::testing::checkWheel (processor, *editor, nextFrame, report);
 #include <st_shell/st_shell.h>
+#include "st_test_app.h"
 
 namespace st::testing
 {
@@ -67,17 +68,46 @@ inline void checkGesturesAt (juce::Component& c, juce::Point<float> p, juce::Ran
     prm.setValueNotifyingHost (before);
 }
 
-/** Every knob, number box, fader and frequency scale below `root`. Returns how many it tried. */
+/** A field that is opened and left as it is, and one that is emptied, change nothing. The value is one its text rounds. */
+inline void checkUntouchedField (juce::Component& c, juce::Point<float> p, juce::RangedAudioParameter& prm, const std::function<void (bool, const juce::String&)>& report)
+{
+    const float before = prm.getValue();
+    for (const bool emptied : { false, true })
+    {
+        prm.setValueNotifyingHost (prm.convertTo0to1 (prm.convertFrom0to1 (0.33337f)));
+        const float exact = prm.getValue();
+        doubleClick (c, p);
+        auto* field = openField (c);
+        report (field != nullptr, prm.getName (64) + ": a text field");
+        if (field == nullptr) break;
+        if (emptied) field->setText ({}, false);
+        if (field->onReturnKey) field->onReturnKey();
+        report (juce::exactlyEqual (prm.getValue(), exact), prm.getName (64) + (emptied ? ": an emptied" : ": an untouched") + " field changes nothing");
+    }
+    prm.setValueNotifyingHost (before);
+}
+
+/** Every knob, number box, fader and frequency scale below `root`, with the place that takes the mouse. Returns how many there are. */
+inline int forEachValue (juce::Component& root, const std::function<void (juce::Component&, juce::Point<float>, juce::RangedAudioParameter&)>& visit)
+{
+    const auto middle = root.getLocalBounds().toFloat().getCentre();
+    if (auto* k = dynamic_cast<Knob*> (&root))                { visit (*k, k->getDialBounds().getCentre(), k->getParameter()); return 1; }
+    if (auto* box = dynamic_cast<NumberBox*> (&root))         { visit (*box, middle, box->getParameter()); return 1; }
+    if (auto* f = dynamic_cast<Fader*> (&root))               { visit (*f, middle, f->getParameter()); return 1; }
+    if (auto* scale = dynamic_cast<FrequencyScale*> (&root))  { visit (*scale, middle, scale->getParameter()); return 1; }
+    int n = 0;
+    for (auto* child : juce::Array<juce::Component*> (root.getChildren())) n += forEachValue (*child, visit);
+    return n;
+}
+
 inline int checkGestures (juce::Component& root, const std::function<void (bool, const juce::String&)>& report)
 {
-    int n = 0;
-    if (auto* k = dynamic_cast<Knob*> (&root))             { checkGesturesAt (*k, k->getDialBounds().getCentre(), k->getParameter(), report); ++n; }
-    else if (auto* box = dynamic_cast<NumberBox*> (&root)) { checkGesturesAt (*box, box->getLocalBounds().toFloat().getCentre(), box->getParameter(), report); ++n; }
-    else if (auto* f = dynamic_cast<Fader*> (&root))       { checkGesturesAt (*f, f->getLocalBounds().toFloat().getCentre(), f->getParameter(), report); ++n; }
-    else if (auto* s = dynamic_cast<FrequencyScale*> (&root)) { checkGesturesAt (*s, s->getLocalBounds().toFloat().getCentre(), s->getParameter(), report); ++n; }
-    else
-        for (auto* child : juce::Array<juce::Component*> (root.getChildren())) n += checkGestures (*child, report);
-    return n;
+    return forEachValue (root, [&] (juce::Component& c, juce::Point<float> p, juce::RangedAudioParameter& prm) { checkGesturesAt (c, p, prm, report); });
+}
+
+inline int checkUntouchedFields (juce::Component& root, const std::function<void (bool, const juce::String&)>& report)
+{
+    return forEachValue (root, [&] (juce::Component& c, juce::Point<float> p, juce::RangedAudioParameter& prm) { checkUntouchedField (c, p, prm, report); });
 }
 
 /** Turns the wheel over a place of `c` as the system reports it: through the window, which has to be on the desktop, so that JUCE looks
