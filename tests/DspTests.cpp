@@ -2201,6 +2201,130 @@ static void testSpectrumAnalyzer()
     check (line.size() == 3 && line[0].x == 0.0f && line[1].x == 2.0f && line[2].x == 5.0f, fmt ("a line keeps its ends and corners (%d points)", (int) line.size()));
 }
 
+/** Measured make-up gain: finds a known gain, stays calm, sleeps through silence, and goes on from what it has learned. */
+static void testLoudnessMatch()
+{
+    std::printf ("\n[LoudnessMatch]\n");
+    constexpr int block = 64;
+    struct Run
+    {
+        LoudnessMatch match;
+        double fs = 48000.0;
+        int clock = 0, channels = 2;
+        std::mt19937 rng { 5 };
+        explicit Run (double rate = 48000.0, int ch = 2) : fs (rate), channels (ch) { match.prepare (fs); }
+
+        /** Plays `seconds` of in (time) -> sample and after (sample, time) -> processed; returns the lowest and highest gain. */
+        std::pair<float, float> play (double seconds, const std::function<float (double)>& in, const std::function<float (float, double)>& after)
+        {
+            float lo = 1000.0f, hi = -1000.0f;
+            std::vector<float> a[2], b[2];
+            for (int c = 0; c < 2; ++c) { a[c].resize (block); b[c].resize (block); }
+            const float* before[] { a[0].data(), a[1].data() };
+            const float* wet[] { b[0].data(), b[1].data() };
+            for (const int end = clock + (int) (seconds * fs); clock < end; clock += block)
+            {
+                for (int i = 0; i < block; ++i)
+                {
+                    const double t = (clock + i) / fs;
+                    for (int c = 0; c < channels; ++c)
+                    {
+                        a[c][(size_t) i] = in (t);
+                        b[c][(size_t) i] = after (a[c][(size_t) i], t);
+                    }
+                }
+                match.measure (before, wet, channels, block);
+                lo = std::min (lo, match.getGainDb());
+                hi = std::max (hi, match.getGainDb());
+            }
+            return { lo, hi };
+        }
+        float noise() { return std::uniform_real_distribution<float> (-1.0f, 1.0f) (rng); }
+    };
+
+    for (double rate : { 44100.0, 48000.0, 96000.0, 192000.0 })
+    {
+        Run r (rate, 1);
+        r.play (1.0, [] (double t) { return std::sin ((float) (std::fmod (t * 997.0, 1.0) * kTwoPi)); }, [] (float x, double) { return 0.5f * x; });
+        check (std::abs (r.match.getLearned().levelDb + 3.01f) < 0.05f, fmt ("a full-scale 997 Hz sine has -3.01 LUFS at %.0f Hz (%.3f)", rate, r.match.getLearned().levelDb));
+        check (std::abs (r.match.getGainDb() - 6.02f) < 0.01f, fmt ("half as high needs 6.02 dB (%.3f)", r.match.getGainDb()));
+    }
+
+    // drums: what is above -12 dBFS loses two thirds; the gain is right after three seconds and then stands still over the bars
+    auto drums = [] (Run& r) { return [&r] (double t) { const double beat = std::fmod (t, 0.5); return (float) (std::exp (-beat * 14.0) * 0.8 * std::sin (kTwoPi * 90.0 * beat) + 0.3 * std::exp (-std::fmod (t, 0.25) * 30.0) * r.noise()); }; };
+    auto squash = [] (float x, double) { const float a = std::abs (x); return a < 0.25f ? x : std::copysign (0.25f + (a - 0.25f) / 3.0f, x); };
+    {
+        Run r;
+        r.play (3.0, drums (r), squash);
+        const float early = r.match.getGainDb();
+        r.play (17.0, drums (r), squash);
+        const float late = r.match.getGainDb();
+        const auto [lo, hi] = r.play (2.0, drums (r), squash);
+        check (late > 2.0f && std::abs (early - late) < 0.3f, fmt ("drums: settled after 3 s (%.2f dB, later %.2f)", early, late));
+        check (hi - lo < 0.1f, fmt ("drums: moves by %.3f dB within a bar", hi - lo));
+
+        // silence and a noise floor change nothing
+        r.play (20.0, [&r] (double) { return 0.0003f * r.noise(); }, [] (float x, double) { return x; });
+        check (std::abs (r.match.getGainDb() - late) < 0.1f, "a long pause changes nothing");
+
+        // a control moves: right at once, and trusted less than a measurement
+        const float before = r.match.getGainDb();
+        r.match.expect (-4.0f);
+        check (std::abs (r.match.getGainDb() - before - 4.0f) < 0.001f && r.match.getLearned().seconds < 2.0f, "what is foreseen counts at once");
+        r.play (3.0, drums (r), [] (float x, double) { return 0.4f * x; });
+        check (std::abs (r.match.getGainDb() - 7.96f) < 0.4f, fmt ("and is mended by what is heard (%.2f dB, should be 7.96)", r.match.getGainDb()));
+    }
+
+    // a loud part counts at once, a quiet one after a while
+    {
+        auto at = [] (Run& r, float level) { return [&r, level] (double) { return level * r.noise(); }; };
+        auto loudIsHalved = [] (float x, double) { return std::abs (x) > 0.1f ? 0.5f * x : x; };
+        Run r;
+        r.play (8.0, at (r, 0.09f), loudIsHalved);
+        check (std::abs (r.match.getGainDb()) < 0.05f, "a quiet part that nothing happens to needs nothing");
+        r.play (2.0, at (r, 0.8f), loudIsHalved);
+        check (r.match.getGainDb() > 5.0f, fmt ("the loud part after it has its gain within two seconds (%.2f dB)", r.match.getGainDb()));
+        r.play (1.0, at (r, 0.09f), loudIsHalved);
+        check (r.match.getGainDb() > 5.0f, fmt ("a short quiet moment leaves it (%.2f dB)", r.match.getGainDb()));
+        r.play (25.0, at (r, 0.09f), loudIsHalved);
+        check (r.match.getGainDb() < 1.0f, fmt ("a long quiet part comes into its own (%.2f dB)", r.match.getGainDb()));
+    }
+
+    // what it has learned is where another one begins, and both of those do the same
+    {
+        Run first;
+        first.play (6.0, drums (first), squash);
+        const auto known = first.match.getLearned();
+        Run a, b;
+        a.match.start (known);
+        b.play (1.0, drums (b), [] (float x, double) { return 3.0f * x; });
+        b = Run();
+        b.match.start (known);
+        check (std::abs (a.match.getGainDb() - known.gainDb) < 0.001f, "begins with the gain it is given");
+        bool same = true;
+        float furthest = 0.0f;
+        for (int i = 0; i < 40; ++i)
+        {
+            a.play (0.1, drums (a), squash);
+            b.play (0.1, drums (b), squash);
+            same = same && a.match.getGainDb() == b.match.getGainDb();
+            furthest = std::max (furthest, std::abs (a.match.getGainDb() - known.gainDb));
+        }
+        check (same, "two renders from there are the same");
+        check (furthest < 0.15f, fmt ("and stay there (%.3f dB away at most)", furthest));
+    }
+
+    // levels through a curve: everything at -10 dB, and spread around it
+    {
+        LevelSpread s;
+        for (int i = 0; i < 2000; ++i) s.add (i % 2 == 0 ? -14.0f : -6.0f, 1.0f, 0.999f);
+        check (std::abs (s.middle + 10.0f) < 0.1f && std::abs (std::sqrt (s.variance) - 4.0f) < 0.1f, fmt ("levels: middle %.2f, spread %.2f", s.middle, std::sqrt (s.variance)));
+        check (std::abs (s.through ([] (float) { return -3.0f; }) + 3.0f) < 0.01f, "the same gain everywhere is that gain");
+        const float half = s.through ([] (float db) { return std::min (0.0f, 0.5f * (-10.0f - db)); });
+        check (half < -0.4f && half > -2.0f, fmt ("a curve from the middle on takes some (%.2f dB)", half));
+    }
+}
+
 /** Without arguments all of it; with names (see below) only those parts, so that several runs can share the work. */
 int main (int argc, char** argv)
 {
@@ -2225,6 +2349,7 @@ int main (int argc, char** argv)
         { "stft", testStft },
         { "fastForms", testFastForms },
         { "analog", testAnalog },
+        { "loudnessMatch", testLoudnessMatch },
         { "spectrumAnalyzer", testSpectrumAnalyzer },
         { "parsers", testParsers },
         { "benchmark", benchmark }

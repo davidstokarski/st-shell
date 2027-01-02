@@ -13,6 +13,7 @@
 //   Oversampler.h  runtime-switchable 1x..64x linear-phase oversampling
 //   Delay.h        integer DelayLine (latency compensation)
 //   Envelope.h     EnvelopeFollower
+//   LoudnessMatch.h  measured make-up gain: as loud after the processing as before
 //   EqDesign.h     analog-matched parametric EQ bands (bell/shelf/cut/notch/BP/tilt/AP), EqCascade
 //   Convolver.h    partitioned FFT convolver (mono/diagonal/2x2), with or without latency, lock-free IR swap
 //   Stft.h         streaming STFT (sqrt-Hann WOLA, hop N/4) with per-frame spectral callback
@@ -29,6 +30,7 @@
 #include "Oversampler.h"
 #include "Delay.h"
 #include "Envelope.h"
+#include "LoudnessMatch.h"
 #include "Reverb.h"
 #include "EqDesign.h"
 #include "Convolver.h"
