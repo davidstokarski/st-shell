@@ -12,7 +12,10 @@ bool feel::isDecibels (const juce::RangedAudioParameter& p)
 float feel::pixelsFor (const juce::RangedAudioParameter& p)
 {
     const auto& range = p.getNormalisableRange();
-    if (const int entries = p.getNumSteps(); entries > 1 && entries < 64) return juce::jlimit (0.5f * travel, travel, entryPixels * (float) (entries - 1));
+    const int entries = p.getNumSteps();
+    if (entries > 1 && entries < 64) return juce::jlimit (0.5f * travel, travel, entryPixels * (float) (entries - 1));
+    // whole by their kind, such as notes; a pan or an angle that is only rounded to whole numbers moves like any other
+    if (p.isDiscrete() || dynamic_cast<const juce::AudioParameterInt*> (&p) != nullptr) return juce::jlimit (travel, longestList, leastEntryPixels * (float) (entries - 1));
     const float size = range.end - range.start;
     const bool even = std::abs (range.convertFrom0to1 (0.5f) - (range.start + 0.5f * size)) < 0.01f * size;
     return isDecibels (p) && even ? juce::jlimit (travel, longestTravel, size / dbPerPixel) : travel;

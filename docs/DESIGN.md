@@ -97,7 +97,8 @@ Values and names: `fonts::medium` 11–14 px. Never use the system font directly
 - **Weight**: controls move slowly and evenly, as if the dials had weight, and the same everywhere. `ui/Gestures.h` (`st::feel`) is the one
   place for the numbers; no plug-in has its own, and nothing accelerates with the hand or glides after it:
   - a drag over the whole range is **480 px**; decibels never move faster than 0.1 dB per pixel (60 dB = 600 px, 640 px at most). Lists of
-    a few entries need 24 px per entry, at least 240 px in all.
+    a few entries need 24 px per entry, at least 240 px in all; whole numbers of which there are many, such as notes, never less than 6 px
+    each, up to 768 px in all.
   - **Shift** is a fifth of that in every drag, and can come and go during it without a jump.
   - one **notch of the wheel** is 0.2 dB, or 0.5 % of the range, with Shift a quarter of it; it always changes the value, also where the
     parameter's own steps are coarser. In a list it is one entry. A trackpad moves by the same amounts smoothly, and nothing moves
