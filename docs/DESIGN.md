@@ -94,7 +94,17 @@ Values and names: `fonts::medium` 11–14 px. Never use the system font directly
 
 - Drag vertical to change, **shift = fine**, **double-click = type a value**, **cmd-click (ctrl on Windows) or alt-click = reset**,
   mouse wheel nudges, right-click = native context menu (with host automation items).
-- Display: drag handles vertically (ST Sat: band level), drag crossovers horizontally, double-click empty space to add.
+- **Weight**: controls move slowly and evenly, as if the dials had weight, and the same everywhere. `ui/Gestures.h` (`st::feel`) is the one
+  place for the numbers; no plug-in has its own, and nothing accelerates with the hand or glides after it:
+  - a drag over the whole range is **480 px**; decibels never move faster than 0.1 dB per pixel (60 dB = 600 px, 640 px at most). Lists of
+    a few entries need 24 px per entry, at least 240 px in all.
+  - **Shift** is a fifth of that in every drag, and can come and go during it without a jump.
+  - one **notch of the wheel** is 0.2 dB, or 0.5 % of the range, with Shift a quarter of it; it always changes the value, also where the
+    parameter's own steps are coarser. In a list it is one entry. A trackpad moves by the same amounts smoothly, and nothing moves
+    after the fingers have left it. One turn is one undo step.
+  - while a knob, number or slider turns, the pointer is hidden, and afterwards it is back where the drag began.
+- Display: handles lie under the pointer and stay there (1:1, visible pointer; only Shift slows them down). Drag them vertically (ST Sat:
+  band level), crossovers horizontally, double-click empty space to add.
 - Esc / × / click-outside closes popovers. Cmd-Z / Cmd-Shift-Z undo/redo everywhere.
 - Tooltips on everything non-obvious (one plain sentence).
 

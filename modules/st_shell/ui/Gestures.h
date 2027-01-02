@@ -15,30 +15,40 @@ namespace feel
     constexpr float wheelStep = 0.005f;         // ...and for everything else, of the whole range
     constexpr float wheelFine = 0.25f;          // Shift, on the wheel
     constexpr float sideways = 0.35f;           // how much a sideways move counts while dragging up and down
+    constexpr float entryPixels = 24.0f;        // per entry, where a control only has a few: half the travel at least, all of it at most
 
     bool isDecibels (const juce::RangedAudioParameter&);
     /** Pixels for the whole range of this parameter. */
     float pixelsFor (const juce::RangedAudioParameter&);
 
-    /** What one event of the wheel is worth in notches, up = positive: a whole one per event of a wheel, parts of one on a
-        trackpad, 0 once the fingers have left it. Shift makes it fine, and knows that a Mac turns the wheel sideways then. */
+    /** What one event of the wheel is worth in notches, up = positive: a whole one per event of a wheel (wheelFine with Shift),
+        parts of one on a trackpad (16 points of finger travel = one), 0 once the fingers have left it. Shift makes it fine, and a
+        Mac turning the wheel sideways then is taken care of. Nothing else reads deltaX, deltaY or isReversed for a value. */
     float wheelSteps (const juce::MouseEvent&, const juce::MouseWheelDetails&);
+    /** True for a result of wheelSteps that is a notch of a real wheel, not a move on a trackpad (those are never exactly one). */
+    bool isNotch (float steps) noexcept;
     /** Where a parameter goes from `position` (0..1, not rounded) with so many notches. A whole notch always changes the value,
         also where the parameter's own steps are coarse. */
     float wheelTarget (const juce::RangedAudioParameter&, float position, float steps);
+    /** One of the parameter's own steps further (the same place if it has none). */
+    float nextValue (const juce::RangedAudioParameter&, float position, bool up);
 }
 
 /** Hides the pointer during a drag and lets it travel on past the screen's edge; afterwards it is back where the drag began, on
-    the control. Call end() last in mouseUp. Does nothing for touch, a pen or a component that is not on screen. */
+    the control, also if that has moved. Call end() last in mouseUp. Does nothing for touch, a pen or a made-up event. For a card
+    drawn off screen for another plug-in's multiview the one that shows it holds the pointer (InstanceRegistry::wantsPointer). */
 class HeldPointer
 {
 public:
     void begin (juce::Component&, const juce::MouseEvent&);
     void end (const juce::MouseEvent&);
 
+    /** Puts the pointer somewhere on the screen. Only tests replace it, so that they leave the real one alone. */
+    static inline std::function<void (juce::MouseInputSource, juce::Point<float>)> put = [] (juce::MouseInputSource s, juce::Point<float> p) { s.setScreenPosition (p); };
+
 private:
-    bool held = false;
-    juce::Point<float> home;
+    juce::Component::SafePointer<juce::Component> owner;    // set while held
+    juce::Point<float> home;                                // in the owner
 };
 
 /** A drag that turns a value: slow, even, Shift at any moment for fine moves, and the pointer comes back. It keeps the exact
@@ -50,7 +60,7 @@ public:
 
     /** `start` is where the value is (0..1), `pixels` the travel of the whole range (feel::pixelsFor). */
     void begin (juce::Component&, const juce::MouseEvent&, float start, float pixels, Axis = Axis::vertical, bool holdPointer = true);
-    /** The new position, 0..1. */
+    /** The new position, 0..1. A control that moves along with its value does not disturb it. */
     float move (const juce::MouseEvent&);
     /** How far the last move() went, not limited to the ends: for what is changed by differences. */
     float getLastStep() const noexcept { return step; }
@@ -61,7 +71,7 @@ public:
 
 private:
     HeldPointer pointer;
-    juce::Point<float> last;
+    juce::Point<float> last, origin;                        // the component's own place on the screen
     float position = 0.0f, pixels = feel::travel, step = 0.0f;
     Axis axis = Axis::vertical;
     bool active = false, holds = false;

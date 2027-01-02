@@ -84,12 +84,13 @@ public:
     void mouseExit (const juce::MouseEvent& e) override        { send (shared::mouseExit, e); }
     void mouseDown (const juce::MouseEvent& e) override        { send (shared::mouseDown, e); }
     void mouseDrag (const juce::MouseEvent& e) override        { send (shared::mouseDrag, e); }
-    void mouseUp (const juce::MouseEvent& e) override          { send (shared::mouseUp, e); }
+    void mouseUp (const juce::MouseEvent& e) override          { send (shared::mouseUp, e); pointer.end (e); }
     void mouseDoubleClick (const juce::MouseEvent& e) override { send (shared::mouseDoubleClick, e); }
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
     {
         // the module didn't use it (no band under the mouse...): scroll the list
-        if (send (shared::mouseWheel, e, w.deltaX, w.deltaY * (w.isReversed ? -1.0f : 1.0f)) == 0)
+        const float turned = w.isReversed ? -1.0f : 1.0f;
+        if (send (shared::mouseWheel, e, w.deltaX * turned, w.deltaY * turned, (w.isSmooth ? shared::modSmooth : 0u) | (w.isInertial ? shared::modInertial : 0u)) == 0)
             juce::Component::mouseWheelMove (e, w);
     }
 
@@ -99,6 +100,7 @@ private:
     uint64_t view = 0;
     bool dead = false;
     juce::Image image;
+    HeldPointer pointer;
 
     bool usable() const { return ! dead && view != 0 && api != nullptr && InstanceRegistry::get().isAlive (uid); }
 
@@ -114,10 +116,11 @@ private:
         return r;
     }
 
-    int send (int type, const juce::MouseEvent& e, float wx = 0.0f, float wy = 0.0f)
+    int send (int type, const juce::MouseEvent& e, float wx = 0.0f, float wy = 0.0f, uint32_t wheelBits = 0)
     {
         if (! usable()) return 0;
-        const int r = api->mouse (view, type, e.position.x, e.position.y, modsOf (e.mods), wx, wy, e.getNumberOfClicks());
+        const int r = api->mouse (view, type, e.position.x, e.position.y, modsOf (e.mods) | wheelBits, wx, wy, e.getNumberOfClicks());
+        if (r == shared::kHoldPointer) pointer.begin (*this, e);
         renderNow();
         return r;
     }
