@@ -2000,7 +2000,7 @@ void testTyped()
         }
     }
     {
-        // a list longer than the parameter's goes past its end and round, and by what its owner says
+        // a list longer than the parameter's goes past that one's end, by what its owner says, and ends at its own
         st::Dropdown kind (p.param ("kind"), &p.undoManager);
         kind.setSize (120, 24);
         juce::Array<int> chosen;
@@ -2011,7 +2011,7 @@ void testTyped()
         const juce::MouseEvent e (source, { 10.0f, 10.0f }, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &kind, &kind, juce::Time(), { 10.0f, 10.0f }, juce::Time(), 1, false);
         juce::MouseWheelDetails down { 0.0f, -0.2f, false, false, false };
         for (int i = 0; i < 2; ++i) kind.mouseWheelMove (e, down);
-        check (chosen == juce::Array<int> ({ 3, 0 }) && near (p.plain ("kind"), 1.0f), "a dropdown's own list");
+        check (chosen == juce::Array<int> ({ 3 }) && near (p.plain ("kind"), 1.0f), "a dropdown's own list");
         kind.setList ({});
         kind.mouseWheelMove (e, down);
         check (near (p.plain ("kind"), 2.0f), "and without one the parameter's");
