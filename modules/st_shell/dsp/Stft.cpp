@@ -4,7 +4,7 @@ namespace st::dsp
 StftProcessor::StftProcessor() = default;
 StftProcessor::~StftProcessor() = default;
 
-void StftProcessor::prepare (int fftOrder, int numMainChannels, int numSideChannels)
+void StftProcessor::prepare (int fftOrder, int numMainChannels, int numSideChannels, int numExtraOutputs)
 {
     fftOrder = std::clamp (fftOrder, 6, 15);
     N = 1 << fftOrder;
@@ -42,6 +42,7 @@ void StftProcessor::prepare (int fftOrder, int numMainChannels, int numSideChann
     alloc (sideIn, numSideCh, (size_t) N);
     alloc (mainWork, numMain, (size_t) N + 2);
     alloc (sideWork, numSideCh, (size_t) N + 2);
+    extras.assign ((size_t) std::max (0, numExtraOutputs), { std::vector<float> ((size_t) N + 2, 0.0f), std::vector<float> ((size_t) N, 0.0f) });
     frame.assign ((size_t) N, 0.0f);
     reset();
 }
@@ -55,12 +56,19 @@ void StftProcessor::release()
     analysisWinEven = analysisWinOdd = synthWinEven = synthWinOdd = {};
     frame = {};
     mainIn = mainOut = sideIn = mainWork = sideWork = {};
+    extras = {};
 }
 
 void StftProcessor::reset (int framePhase) noexcept
 {
     for (auto* v : { &mainIn, &mainOut, &sideIn, &mainWork, &sideWork })
         for (auto& b : *v) std::fill (b.begin(), b.end(), 0.0f);
+    for (auto& e : extras)
+    {
+        std::fill (e.ring.begin(), e.ring.end(), 0.0f);
+        e.hopsLeft = 0;
+        e.filled = false;
+    }
     // the ring position runs with the hop count, so at each frame it is still a multiple of the hop
     const int hop = N / 4;
     writePos = hopCount = hop > 0 ? ((framePhase % hop) + hop) % hop : 0;

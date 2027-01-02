@@ -195,4 +195,64 @@ private:
     std::array<float, kMaxChannels> env {}, msEnv {};
 };
 
+//==============================================================================
+/** The attack and the tail of a sound as two amounts, whatever its level: a gain from three followers of the level. One is
+    there at once, one comes a window later (between them lies the attack), one lets go late (below it lies the tail). Steady
+    sound keeps gain 1. For one band of a signal: setFrequency() makes the windows as long as its periods ask for, so a bass
+    band follows its notes, not its waves. Give it the level of the loudest channel. All but prepare() is real-time safe. */
+class TransientShaper
+{
+public:
+    static constexpr float kAttackDb = 12.0f, kSustainDb = 9.0f;   // at +/-1
+
+    void prepare (double sampleRate) noexcept
+    {
+        fs = sampleRate > 0.0 ? sampleRate : 44100.0;
+        quick = onePoleCoeff (0.4, fs);
+        slowly = onePoleCoeff (350.0, fs);
+        glide = onePoleCoeff (0.5, fs);
+        setFrequency (1000.0f);
+        reset();
+    }
+    void reset() noexcept { fast = slow = tail = now = 0.0f; settle = 0; }
+    /** As reset(), for starting in the middle of a sound: what is there at first was there before, it is no attack. */
+    void join() noexcept { reset(); settle = (int) (0.02 * fs); }
+    /** Middle (or corner) of the band. */
+    void setFrequency (float hz) noexcept
+    {
+        const double period = 1000.0 / std::max (1.0f, hz);
+        late = onePoleCoeff (std::clamp (3.0 * period, 8.0, 40.0), fs);
+        down = onePoleCoeff (std::clamp (4.0 * period, 35.0, 120.0), fs);
+    }
+
+    /** level: |x| per sample. attack, sustain: -1..1. amount: 0..1 per sample on both (nullptr: 1). */
+    void process (const float* level, int n, float attack, float sustain, const float* amount, float* gains) noexcept
+    {
+        constexpr float floor = 1.0e-4f, ripple = 1.5f, whole = 1.0f / (18.0f - ripple);   // dB: what a steady wave does, and where the amount is reached
+        for (int i = 0; i < n; ++i)
+        {
+            const float x = level[i];
+            fast += (x - fast) * (x > fast ? quick : down);
+            if (settle > 0) { --settle; slow = tail = fast; }
+            slow += (fast - slow) * (fast > slow ? late : down);
+            tail += (fast - tail) * (fast > tail ? quick : slowly);
+            const float a = fastGainToDb (fast + floor),
+                        start = std::clamp ((a - fastGainToDb (slow + floor) - ripple) * whole, 0.0f, 1.0f),
+                        rest = std::clamp ((fastGainToDb (tail + floor) - a - ripple) * whole, 0.0f, 1.0f);
+            const float goal = attack * kAttackDb * start + sustain * kSustainDb * rest;
+            now += ((amount != nullptr ? amount[i] * goal : goal) - now) * glide;
+            gains[i] = fastDbToGain (now);
+        }
+        fast = flushDenormal (fast); slow = flushDenormal (slow); tail = flushDenormal (tail); now = flushDenormal (now);
+    }
+    /** The gain of the last sample (dB), for displays. */
+    float getGainDb() const noexcept { return now; }
+
+private:
+    double fs = 44100.0;
+    float quick = 1.0f, late = 1.0f, down = 1.0f, slowly = 1.0f, glide = 1.0f;
+    float fast = 0.0f, slow = 0.0f, tail = 0.0f, now = 0.0f;
+    int settle = 0;
+};
+
 } // namespace st::dsp
