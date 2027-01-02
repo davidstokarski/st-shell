@@ -12,6 +12,20 @@ public:
     using juce::UndoManager::UndoManager;
     /** Writes every changed value into the state now. */
     std::function<void()> takeValues;
+    /** What was changed until now stays with the step before. */
+    void beginNewTransaction (const juce::String& name = {})
+    {
+        if (takeValues) takeValues();
+        juce::UndoManager::beginNewTransaction (name);
+    }
+
+    /** For a switch that is only listened to while it is held: a value that is no step and leaves the redo list alone. Begin a
+        transaction first. Call it after each change; with `before` the change turns out to be a step after all, from that value. */
+    std::function<void (const juce::RangedAudioParameter&, std::optional<float> before)> writePast;
+    static void writePastOf (juce::UndoManager* um, const juce::RangedAudioParameter& p, std::optional<float> before = {})
+    {
+        if (auto* own = dynamic_cast<StateUndoManager*> (um); own != nullptr && own->writePast) own->writePast (p, before);
+    }
     /** The same for a manager that may be one of these; for any other it does nothing. */
     static void takeValuesOf (juce::UndoManager* um)
     {
@@ -190,6 +204,7 @@ private:
     std::unique_ptr<juce::XmlElement> stateOnItsWay() const;
 
     class Notice;
+    struct ValueStep;
     std::unique_ptr<Notice> notice;              // to the host: a moment after the last change that is in no parameter
     juce::ValueTree known;                       // what the host knows of the state, without the values. Message thread
     class SavedParts;

@@ -125,6 +125,17 @@ private:
     }
 };
 
+/** A value that is in the state already, as a step of the history (StateUndoManager::writePast). */
+struct ProcessorBase::ValueStep : juce::UndoableAction
+{
+    ValueStep (const juce::ValueTree& v, float from, float to) : value (v), before (from), after (to) {}
+    bool perform() override { value.setProperty (valueProperty, after, nullptr); return true; }
+    bool undo() override    { value.setProperty (valueProperty, before, nullptr); return true; }
+
+    juce::ValueTree value;
+    float before, after;
+};
+
 //==============================================================================
 ProcessorBase::ProcessorBase (const BusesProperties& buses, juce::AudioProcessorValueTreeState::ParameterLayout layout,
                               const juce::String& companyName)
@@ -139,6 +150,14 @@ ProcessorBase::ProcessorBase (const BusesProperties& buses, juce::AudioProcessor
         stateRestored();
     };
     undoManager.takeValues = [this] { apvts.copyState(); };
+    undoManager.writePast = [this] (const juce::RangedAudioParameter& p, std::optional<float> before)
+    {
+        auto value = apvts.state.getChildWithProperty (idProperty, p.paramID);
+        const float now = p.convertFrom0to1 (p.getValue());
+        if (! value.isValid()) return;
+        value.setProperty (valueProperty, now, nullptr);
+        if (before.has_value()) undoManager.perform (new ValueStep (value, *before, now));
+    };
     notice = std::make_unique<Notice> (*this);
     savedParts = std::make_unique<SavedParts> (apvts, uiState, [this] { notice->soon(); });
     self = this;
