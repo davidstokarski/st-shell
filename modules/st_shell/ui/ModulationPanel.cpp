@@ -666,7 +666,7 @@ public:
         removeButton.onClick = [this]
         {
             // defer: removing the routing destroys this row
-            juce::MessageManager::callAsync ([mm = &matrix, s = source, id = targetId] { mm->removeRouting (s, id); });
+            later ([] (mod::ModMatrix& mm, mod::SourceId s, const juce::String& id) { mm.removeRouting (s, id); });
         };
         addAndMakeVisible (slider);
         addAndMakeVisible (removeButton);
@@ -714,7 +714,7 @@ public:
     void mouseUp (const juce::MouseEvent& e) override
     {
         if (dotArea.expanded (2.0f).contains (e.position))
-            juce::MessageManager::callAsync ([mm = &matrix, s = source, id = targetId, en = ! enabled] { mm->setRoutingEnabled (s, id, en); });
+            later ([en = ! enabled] (mod::ModMatrix& mm, mod::SourceId s, const juce::String& id) { mm.setRoutingEnabled (s, id, en); });
     }
 
     void mouseMove (const juce::MouseEvent& e) override
@@ -733,6 +733,15 @@ private:
     DepthSlider slider;
     IconButton removeButton { icons::Icon::close, "Remove this modulation" };
     juce::Rectangle<int> nameArea;
+
+    /** In a message of its own, unless the window has closed by then. */
+    template <typename Fn> void later (Fn fn)
+    {
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<RoutingRow> (this), &mm = matrix, s = source, id = targetId, fn]
+        {
+            if (safe != nullptr) fn (mm, s, id);
+        });
+    }
     juce::Rectangle<float> dotArea;
 };
 

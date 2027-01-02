@@ -2,6 +2,7 @@
 
 #include <st_shell/st_shell.h>
 #include <st_shell/testing/st_gestures.h>
+#include <st_shell/testing/st_test_app.h>
 
 #include <atomic>
 #include <cstdarg>
@@ -759,6 +760,28 @@ void testStrip()
     check (root.getLocalBounds().contains (strip.getPopover()->getBounds().reduced (22)), "popover inside the root");
     strip.closePopover();
     check (strip.getPopover() == nullptr, "popover closes");
+
+    // a row's buttons act a message later, and not if the window has closed by then
+    for (bool closes : { true, false })
+    {
+        strip.showPopover (lfo1);
+        std::function<st::IconButton* (juce::Component&)> find = [&find] (juce::Component& c) -> st::IconButton*
+        {
+            if (auto* b = dynamic_cast<st::IconButton*> (&c); b != nullptr && b->getTooltip() == "Remove this modulation") return b;
+            for (auto* child : c.getChildren()) if (auto* b = find (*child)) return b;
+            return nullptr;
+        };
+        const int before = m.getNumRoutings();
+        if (auto* b = find (*strip.getPopover())) b->onClick();
+        if (closes) strip.closePopover();
+        st::pumpMessages (0.1);
+        check (m.getNumRoutings() == before - (closes ? 0 : 1), closes ? "a closed window's message does nothing" : "a modulation is removed by its button");
+    }
+    strip.closePopover();
+    m.addRouting (SourceId::lfo (0), "mix", 0.5f);
+    m.addRouting (SourceId::lfo (0), "dynamics", 0.3f);
+    m.addRouting (SourceId::lfo (0), "feedback", -0.2f);
+    m.dispatchPendingMessages();
 
     // Paint with live data
     {

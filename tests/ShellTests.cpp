@@ -2297,6 +2297,23 @@ void testGone()
         check (isOn() != inverted, "which undo takes back");
     }
 
+    // a menu's action arrives a message later: not without the control the menu was opened from
+    {
+        int ran = 0;
+        auto owner = std::make_unique<juce::Component>();
+        juce::PopupMenu menu, sub;
+        sub.addItem ("Inside", [&ran] { ++ran; });
+        menu.addItem ("Item", [&ran] { ++ran; });
+        menu.addItem (7, "Only an ID");
+        menu.addSubMenu ("More", sub);
+        st::tieActionsTo (*owner, menu);
+        auto runAll = [&menu] { int n = 0; for (juce::PopupMenu::MenuItemIterator it (menu, true); it.next();) if (const auto& a = it.getItem().action) { a(); ++n; } return n; };
+        const int items = runAll(), before = ran;
+        owner.reset();
+        runAll();
+        check (items == 2 && before == 2 && ran == 2, "the actions of a menu end with the control it belongs to");
+    }
+
     // two edits right after another that begin their steps themselves, as a display does
     p.settle();
     p.undoManager.beginNewTransaction ("First");
