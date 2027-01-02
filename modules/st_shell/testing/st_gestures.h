@@ -136,7 +136,13 @@ inline int checkWheel (juce::AudioProcessor& p, juce::Component& window, const s
             float to = before[(size_t) first[0]];
             const float notch = (rises ? 1.0f : -1.0f) * ((mods & juce::ModifierKeys::shiftModifier) != 0 ? feel::wheelFine : 1.0f);
             for (int i = 0; i < 60; ++i) to = feel::wheelTarget (a, to, notch);
-            const bool there = std::abs (a.getValue() - a.convertTo0to1 (a.convertFrom0to1 (to))) < 0.004f;
+            // (some take larger steps of their own, and some lists end early: there one more changes nothing)
+            bool there = (rises ? 1.0f : -1.0f) * (a.getValue() - a.convertTo0to1 (a.convertFrom0to1 (to))) > -0.004f;
+            if (const float end = a.getValue(); ! there && c != nullptr && dynamic_cast<juce::AudioParameterChoice*> (&a) != nullptr)
+            {
+                c->mouseWheelMove (mouseEvent (*c, at, 1, mods), { 0.0f, up, false, false, false });
+                there = juce::approximatelyEqual (a.getValue(), end);
+            }
             report (there && others.isEmpty(), "60 notches over " + a.getName (64) + ": " + a.getCurrentValueAsText() + " of " + a.getText (to, 64) + (others.isEmpty() ? juce::String() : ", and " + others.joinIntoString (", ") + " too"));
             break;
         }
