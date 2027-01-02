@@ -1,6 +1,6 @@
 // ST Shell tests of what every plug-in shares around its sound: saving, undo, factory presets, the header, prompts, typed values
 // and eased values. Console app; exit code = number of failed checks.
-//   StShellTests [--only part,part] [--seconds n] [--shots folder]      parts: header save arrival restore wait older learned told undo keys prompt typed presets eased multiview
+//   StShellTests [--only part,part] [--seconds n] [--shots folder]      parts: header save arrival restore wait older learned told undo keys prompt typed presets eased multiview feel pointer lower
 //   (seconds: how long the restore, the wait and the learned test go on, the first two twice)
 
 #include <st_shell/st_shell.h>
@@ -2180,10 +2180,10 @@ struct OnTrack : Plugin
     juce::RangedAudioParameter* getCardBypass() const override { return apvts.getParameter ("strict"); }
 };
 
-void shoot (juce::Component& c, const char* name)
+void shoot (juce::Component& c, const char* name, const char* group = "multiview-")
 {
     if (gShots.isEmpty()) return;
-    const auto file = juce::File (gShots).getChildFile (juce::String ("multiview-") + name + ".png");
+    const auto file = juce::File (gShots).getChildFile (juce::String (group) + name + ".png");
     file.getParentDirectory().createDirectory();
     file.deleteFile();
     juce::FileOutputStream out (file);
@@ -2328,6 +2328,13 @@ void testMultiView()
         check (near (all[third]->plain ("gain"), g0 - 10.0f, 0.05f), "a handle follows the pointer");
         all[third]->undoLastStep();
         check (near (all[third]->plain ("gain"), g0, 0.05f), "one undo takes the drag back");
+        view->mouseDown (down);
+        view->mouseDrag (down.withNewPosition (h.translated (0.0f, 10.0f)));
+        const auto fine = st::testing::mouseEvent (*view, h, 1, juce::ModifierKeys::shiftModifier);
+        view->mouseDrag (fine.withNewPosition (h.translated (0.0f, 30.0f)));
+        view->mouseUp (fine.withNewPosition (h.translated (0.0f, 30.0f)));
+        check (near (all[third]->plain ("gain"), g0 - 14.0f, 0.05f), "with Shift a fifth of the way, from where it is pressed");
+        all[third]->undoLastStep();
         window.click (*view, view->headingArea().getTopLeft().translated (12.0f, 10.0f));
         check (view->menus == 1 && mv->getOpenCard() == uid (third), "the chip opens its menu, the card stays open");
     }
@@ -2384,6 +2391,544 @@ void testMultiView()
 }
 
 /** The blur against the plain sum, pixel by pixel. */
+/** Parameters whose steps and travel differ: what the wheel and a drag have to get right. */
+struct Steps : Plugin
+{
+    static juce::AudioProcessorValueTreeState::ParameterLayout kinds()
+    {
+        using namespace st::params;
+        juce::AudioProcessorValueTreeState::ParameterLayout l;
+        l.add (makeFloat ("gain", "Gain", linear (-30.0f, 30.0f, 0.01f), 0.0f, dbAttributes()));
+        l.add (makeFloat ("out", "Output", linear (-24.0f, 24.0f), 0.0f, dbAttributes()));
+        l.add (makeFloat ("drive", "Drive", skewed (0.0f, 36.0f, 9.0f, 0.1f), 0.0f, dbAttributes()));
+        l.add (makeFloat ("mix", "Mix", linear (0.0f, 100.0f), 50.0f, percentAttributes()));
+        l.add (makeFloat ("depth", "Depth", linear (0.0f, 100.0f, 5.0f), 50.0f, percentAttributes()));
+        l.add (makeFloat ("attack", "Attack", skewed (0.01f, 250.0f, 5.0f, 0.001f), 10.0f, msAttributes()));
+        l.add (makeFloat ("release", "Release", skewed (5.0f, 2500.0f, 150.0f, 0.01f), 100.0f, msAttributes()));
+        l.add (makeFloat ("hold", "Hold", skewed (0.0f, 500.0f, 40.0f, 0.01f), 0.0f, msAttributes()));
+        l.add (makeFloat ("fast", "Fast Release", logarithmic (0.1f, 5.0f), 5.0f, msAttributes()));
+        l.add (makeFloat ("freq", "Frequency", logarithmic (20.0f, 20000.0f), 1000.0f, hzAttributes()));
+        l.add (makeFloat ("q", "Q", logarithmic (0.1f, 40.0f), 1.0f));
+        l.add (makeChoice ("kind", "Kind", { "One", "Two", "Three", "Four", "Five" }, 0));
+        l.add (std::make_unique<juce::AudioParameterInt> (juce::ParameterID { "note", 1 }, "Note", 0, 127, 60));
+        l.add (makeFloat ("strict", "Strict", linear (0.0f, 10.0f), 5.0f));
+        return l;
+    }
+    Steps() : Plugin (kinds()) {}
+};
+
+/** What a host hears of one parameter: gestures that open and close, and changes outside of one. */
+struct Heard : juce::AudioProcessorParameter::Listener
+{
+    explicit Heard (juce::AudioProcessorParameter& p) : param (p) { p.addListener (this); }
+    ~Heard() override { param.removeListener (this); }
+    void parameterValueChanged (int, float) override { ++changes; if (open != 1) wrong = true; }
+    void parameterGestureChanged (int, bool starts) override
+    {
+        open += starts ? 1 : -1;
+        gestures += starts ? 1 : 0;
+        if (open < 0 || open > 1) wrong = true;
+    }
+    bool fine() const { return ! wrong && open == 0; }
+    juce::AudioProcessorParameter& param;
+    int open = 0, gestures = 0, changes = 0;
+    bool wrong = false;
+};
+
+struct Wheel { float x = 0.0f, y = 0.0f; bool smooth = false, reversed = false, inertial = false; };
+
+void turn (juce::Component& c, juce::Point<float> at, Wheel w, int mods = 0, int times = 1)
+{
+    for (int i = 0; i < times; ++i)
+        c.mouseWheelMove (st::testing::mouseEvent (c, at, 1, mods), { w.x, w.y, w.reversed, w.smooth, w.inertial });
+}
+
+/** Drags pixel by pixel; `fine (i)` says whether Shift is held at that pixel. */
+void dragBy (juce::Component& c, juce::Point<float> at, juce::Point<float> by, const std::function<bool (int)>& fine = {}, bool release = true)
+{
+    using namespace st::testing;
+    const int n = juce::jmax (1, juce::roundToInt (juce::jmax (std::abs (by.x), std::abs (by.y))));
+    c.mouseDown (mouseEvent (c, at));
+    for (int i = 1; i <= n; ++i)
+        c.mouseDrag (mouseEvent (c, at, 1, fine && fine (i) ? juce::ModifierKeys::shiftModifier : 0).withNewPosition (at + by * ((float) i / (float) n)));
+    if (release) c.mouseUp (mouseEvent (c, at).withNewPosition (at + by));
+}
+
+constexpr int shiftKey = juce::ModifierKeys::shiftModifier;
+const Wheel up { 0.0f, 0.25f }, down { 0.0f, -0.25f };
+
+void testFeel()
+{
+    std::printf ("How controls feel\n");
+    using namespace st::testing;
+    Steps p;
+    juce::Component root;
+    root.setSize (1400, 300);
+    st::Knob knob (p.param ("gain"), &p.undoManager), time (p.param ("release"), &p.undoManager), coarse (p.param ("depth"), &p.undoManager),
+             list (p.param ("kind"), &p.undoManager), dial (p.param ("mix"), &p.undoManager, "Mix"), ranged (p.param ("gain"), &p.undoManager);
+    st::NumberBox box (p.param ("out"), &p.undoManager);
+    st::Fader fader (p.param ("mix"), &p.undoManager);
+    st::ToneCurve tone ({ { &p.param ("out"), "Out", {} }, { &p.param ("gain"), "Gain", {} } }, &p.undoManager);
+    st::Dropdown choice (p.param ("kind"), &p.undoManager);
+    dial.setLook (st::Knob::Look::dial);
+    dial.setRimParameter (&p.param ("out"), "Output");
+    ranged.setLook (st::Knob::Look::glass);
+    ranged.setRecessed (true);
+    ranged.setRimStyle (st::Knob::RimStyle::range);
+    ranged.setRimParameter (&p.param ("out"), "Range");
+    int x = 0;
+    for (juce::Component* c : { (juce::Component*) &knob, (juce::Component*) &time, (juce::Component*) &coarse, (juce::Component*) &list, (juce::Component*) &dial, (juce::Component*) &ranged,
+                                (juce::Component*) &box, (juce::Component*) &fader, (juce::Component*) &tone, (juce::Component*) &choice })
+    {
+        root.addAndMakeVisible (c);
+        c->setBounds (x, 0, c == &dial ? 170 : 100, c == &box || c == &choice ? 24 : c == &dial ? 190 : 110);
+        x += c->getWidth() + 10;
+    }
+    auto& point = tone.getPoint (0);
+    const auto rim = dial.getDialBounds().getCentre().translated (0.0f, -dial.getDialBounds().getHeight() * 0.5f + 20.0f);
+    const auto range = ranged.getDialBounds().getCentre().translated (0.0f, -ranged.getDialBounds().getHeight() * 0.5f * 0.8f);
+    struct Control { const char *name, *id; juce::Component& c; juce::Point<float> at; float pixels; };
+    const Control controls[] = { { "knob, 60 dB", "gain", knob, knob.getDialBounds().getCentre(), 600.0f }, { "knob, a time", "release", time, time.getDialBounds().getCentre(), 480.0f },
+                                 { "knob, steps of 5 %", "depth", coarse, coarse.getDialBounds().getCentre(), 480.0f }, { "knob, a list of five", "kind", list, list.getDialBounds().getCentre(), 240.0f },
+                                 { "middle of a dial", "mix", dial, dial.getDialBounds().getCentre(), 480.0f }, { "ring of a dial", "out", dial, rim, 480.0f },
+                                 { "range ring", "out", ranged, range, 480.0f }, { "number", "out", box, { 50.0f, 12.0f }, 480.0f }, { "fader", "mix", fader, { 50.0f, 50.0f }, 480.0f },
+                                 { "point of a curve", "out", point, point.getLocalBounds().toFloat().getCentre(), 480.0f } };
+    for (const auto& k : controls)
+    {
+        auto& prm = p.param (k.id);
+        auto travel = [&] (std::function<bool (int)> fine, float share)     // from a quarter of the way
+        {
+            prm.setValueNotifyingHost (0.25f);
+            p.settle();
+            dragBy (k.c, k.at, { 0.0f, -k.pixels * share }, fine);
+            return prm.getValue() - prm.convertTo0to1 (prm.convertFrom0to1 (0.25f));
+        };
+        const float all = travel ({}, 0.5f), fine = travel ([] (int) { return true; }, 1.0f), half = travel ([&k] (int i) { return (float) i > k.pixels * 0.2f; }, 0.4f);
+        const float step = juce::String (k.id) == "depth" ? 0.051f : juce::String (k.id) == "kind" ? 0.251f : 0.002f;
+        check (near (all, 0.5f, step) && near (fine, 0.2f, step) && near (half, 0.24f, step) && p.steps() == 1,
+               juce::String (k.name) + ": " + juce::String (k.pixels, 0) + " px are the whole range, Shift a fifth, also from the middle of a drag, one undo step ("
+                   + juce::String (all, 3) + ", " + juce::String (fine, 3) + ", " + juce::String (half, 3) + ")");
+    }
+    {
+        // turning back at the end answers at once; sideways counts a little
+        p.set ("mix", 90.0f);
+        dragBy (fader, { 50.0f, 50.0f }, { 0.0f, -400.0f }, {}, false);
+        const bool full = near (p.plain ("mix"), 100.0f);
+        auto e = mouseEvent (fader, { 50.0f, 50.0f });
+        fader.mouseDrag (e.withNewPosition (juce::Point<float> (50.0f, -350.0f + 48.0f)));
+        check (full && near (p.plain ("mix"), 90.0f, 0.01f), "past the end and back: it answers at once (" + juce::String (p.plain ("mix")) + ")");
+        fader.mouseUp (e);
+        p.set ("mix", 50.0f);
+        dragBy (fader, { 50.0f, 50.0f }, { 48.0f, 0.0f });
+        check (near (p.plain ("mix"), 53.5f, 0.01f), "sideways counts a third (" + juce::String (p.plain ("mix")) + ")");
+    }
+    {
+        // a control that is moved by its own value: what it feels is the pointer on the screen
+        st::NumberBox moving (p.param ("mix"), &p.undoManager);
+        root.addAndMakeVisible (moving);
+        moving.setBounds (600, 150, 80, 24);
+        p.set ("mix", 50.0f);
+        const juce::Point<float> from (630.0f, 160.0f);
+        moving.mouseDown (mouseEvent (moving, moving.getLocalPoint (&root, from)));
+        for (int i = 1; i <= 96; ++i)
+        {
+            moving.mouseDrag (mouseEvent (moving, moving.getLocalPoint (&root, from.translated (0.0f, -(float) i))));
+            moving.setTopLeftPosition (600 + 3 * i, 150 - i / 2);
+        }
+        moving.mouseUp (mouseEvent (moving, moving.getLocalPoint (&root, from.translated (0.0f, -96.0f))));
+        check (near (p.plain ("mix"), 70.0f, 0.02f), "a control that moves with its value turns no faster (" + juce::String (p.plain ("mix")) + ")");
+    }
+
+    // --- the wheel
+    struct Step { const char *id; float from, to, fine; };      // one notch up, and with Shift
+    const Step steps[] = { { "gain", -18.0f, -17.8f, -17.95f }, { "out", 0.0f, 0.2f, 0.05f }, { "drive", 12.0f, 12.2f, 12.1f }, { "drive", 0.0f, 0.2f, 0.1f }, { "mix", 50.0f, 50.5f, 50.125f },
+                           { "depth", 50.0f, 55.0f, 55.0f }, { "kind", 1.0f, 2.0f, 2.0f }, { "note", 60.0f, 61.0f, 61.0f }, { "hold", 0.0f, 0.01f, 0.01f }, { "release", 5.0f, 5.01f, 5.01f },
+                           { "attack", 0.01f, 0.011f, 0.011f } };
+    for (const auto& s : steps)
+    {
+        st::Knob k (p.param (s.id), &p.undoManager);
+        root.addAndMakeVisible (k);
+        k.setBounds (0, 150, 80, 100);
+        auto one = [&] (Wheel w, int mods) { p.set (s.id, s.from); turn (k, { 40.0f, 40.0f }, w, mods); return p.plain (s.id); };
+        const float to = one (up, 0), fine = one (up, shiftKey), mac = one ({ 0.25f, 0.0f }, shiftKey), natural = one ({ 0.0f, -0.25f, false, true }, 0),
+                    both = one ({ -0.25f, 0.0f, false, true }, shiftKey), left = one ({ -0.25f, 0.0f }, 0);
+        check (near (to, s.to) && near (fine, s.fine) && near (mac, s.fine) && near (natural, s.to) && near (both, s.fine) && near (left, s.to),
+               juce::String (s.id) + " at " + juce::String (s.from) + ": one notch to " + juce::String (to) + ", with Shift to " + juce::String (fine) + ", also turned sideways or reversed");
+        p.set (s.id, s.to);
+        turn (k, { 40.0f, 40.0f }, down);
+        const float back = p.plain (s.id);
+        turn (k, { 40.0f, 40.0f }, { 0.0f, 0.3f, true, false, true }, 0, 20);
+        check (near (back, s.from, juce::jmax (0.001f, 0.02f * s.from)) && near (p.plain (s.id), back), juce::String (s.id) + ": and back, nothing after the fingers have left");
+    }
+    {
+        // to the other end and back with a wheel and with a trackpad's smallest moves, from the bottom of every range
+        for (const char* id : { "hold", "release", "attack", "drive", "depth", "fast", "freq", "note", "kind" })
+        {
+            st::Knob k (p.param (id), &p.undoManager);
+            root.addAndMakeVisible (k);
+            k.setBounds (0, 150, 80, 100);
+            auto& prm = p.param (id);
+            prm.setValueNotifyingHost (0.0f);
+            int notches = 0, stuck = 0;
+            while (prm.getValue() < 1.0f && ++notches < 3000) { const float was = prm.getValue(); turn (k, { 40.0f, 40.0f }, up); stuck += juce::exactlyEqual (prm.getValue(), was) ? 1 : 0; }
+            int backwards = 0;
+            while (prm.getValue() > 0.0f && ++backwards < 3000) { const float was = prm.getValue(); turn (k, { 40.0f, 40.0f }, down); stuck += juce::exactlyEqual (prm.getValue(), was) ? 1 : 0; }
+            int points = 0;
+            while (prm.getValue() < 1.0f && ++points < 20000) turn (k, { 40.0f, 40.0f }, { 0.0f, 1.0f / 512.0f, true });
+            check (stuck == 0 && notches < 300 && backwards < 300 && points < 20000,
+                   juce::String (id) + ": " + juce::String (notches) + " notches up, " + juce::String (backwards) + " down, none without a change; " + juce::String (points) + " points on a trackpad");
+        }
+        // four and sixteen points at once are as large as a notch, and are none
+        auto pad = [&] (float points, int times, int mods = 0) { p.set ("depth", 50.0f); turn (coarse, { 50.0f, 40.0f }, { 0.0f, points / 512.0f, true }, mods, times); return p.plain ("depth"); };
+        check (near (pad (4.0f, 1), 50.0f) && near (pad (16.0f, 1), 50.0f) && near (pad (16.0f, 1, shiftKey), 50.0f) && near (pad (16.0f, 7), 55.0f) && near (pad (4.0f, 28), 55.0f),
+               "small moves on a trackpad add up over coarse steps");
+    }
+    {
+        // every control takes the wheel, and a turn is one undo step
+        for (const auto& k : controls)
+        {
+            auto& prm = p.param (k.id);
+            prm.setValueNotifyingHost (0.5f);
+            p.settle();
+            const float was = prm.getValue();
+            Heard heard (prm);
+            turn (k.c, k.at, up, 0, 2);
+            const float moved = prm.getValue() - was;
+            const bool told = heard.fine() && heard.gestures == 2;
+            p.undoLastStep();
+            check (moved > 0.0f && moved < (juce::String (k.id) == "kind" ? 0.51f : 0.11f) && near (prm.getValue(), was, 1.0e-5f) && p.steps() == 0 && told,
+                   juce::String (k.name) + ": two notches turn it by " + juce::String (moved, 4) + ", one undo takes both back");
+        }
+        p.set ("gain", 0.0f);
+        p.set ("mix", 50.0f);
+        p.settle();
+        turn (knob, controls[0].at, up, 0, 3);
+        turn (fader, { 50.0f, 50.0f }, up, 0, 3);
+        turn (knob, controls[0].at, up, 0, 3);
+        check (p.steps() == 3 && near (p.plain ("gain"), 1.2f), "another control in between: " + juce::String (p.steps()) + " steps");
+        juce::Thread::sleep (650);
+        turn (knob, controls[0].at, up);
+        check (p.steps() == 4, "after a rest a new one");
+        turn (knob, controls[0].at, { 0.0f, 0.0f });
+        knob.mouseDown (mouseEvent (knob, controls[0].at));
+        turn (knob, controls[0].at, up, 0, 5);
+        knob.mouseUp (mouseEvent (knob, controls[0].at));
+        check (near (p.plain ("gain"), 1.4f), "nothing while the mouse button is down");
+    }
+    {
+        // a list: one entry per notch, it stops at its ends, and the small moves of a trackpad add up
+        auto at = [&] { return juce::roundToInt (p.plain ("kind")); };
+        p.set ("kind", 2.0f);
+        p.settle();
+        turn (choice, { 50.0f, 12.0f }, up);
+        const int above = at();
+        turn (choice, { 50.0f, 12.0f }, down, 0, 2);
+        const int below = at();
+        turn (choice, { 50.0f, 12.0f }, down, 0, 9);
+        const int last = at(), n = p.steps();
+        turn (choice, { 50.0f, 12.0f }, up, 0, 9);
+        check (above == 1 && below == 3 && last == 4 && at() == 0 && n == 1, "a menu: one entry per notch, up to the one above, and it ends at its ends");
+        int changes = 0;
+        for (int i = 0, was = 0; i < 64; ++i) { turn (choice, { 50.0f, 12.0f }, { 0.0f, -1.0f / 512.0f, true }); changes += std::exchange (was, at()) != at() ? 1 : 0; }
+        check (at() == 4 && changes == 4, "64 points on a trackpad are four entries");
+    }
+    {
+        // the ruler: Shift is a fifth of its own speed too, and it stands still when the fingers have gone
+        st::FrequencyScale scale (p.param ("freq"), p.param ("q"), &p.undoManager);
+        root.addAndMakeVisible (scale);
+        scale.setBounds (0, 130, 400, 160);
+        juce::Point<float> at { 200.0f, 0.0f };
+        while (at.y < 160.0f && ! scale.hitTest (200, (int) at.y)) at.y += 1.0f;
+        at.y += 20.0f;
+        auto octaves = [&] (const std::function<void()>& f) { p.set ("freq", 1000.0f); f(); return std::log2 (p.plain ("freq") / 1000.0f); };
+        const float one = octaves ([&] { dragBy (scale, at, { -10.0f, 0.0f }); }), fine = octaves ([&] { dragBy (scale, at, { -10.0f, 0.0f }, [] (int) { return true; }); });
+        check (one > 0.005f && near (fine / one, st::feel::fine, 0.01f), "the ruler: " + juce::String (one, 4) + " octaves, with Shift " + juce::String (fine, 4));
+        const float notch = octaves ([&] { turn (scale, at, up); }), after = octaves ([&] { turn (scale, at, { 0.0f, 0.3f, true, false, true }, 0, 5); });
+        check (notch > 0.005f && notch < 0.2f && near (after, 0.0f, 1.0e-4f), "a notch turns it by " + juce::String (notch, 4) + " octaves, nothing after the fingers have left");
+    }
+}
+
+/** The pointer: hidden while a control turns, and back where the drag began. */
+void testPointer()
+{
+    std::printf ("The pointer in a drag\n");
+    using namespace st::testing;
+    using M = juce::ModifierKeys;
+    std::vector<juce::Point<float>> puts;
+    const auto real = std::exchange (st::HeldPointer::put, [&puts] (juce::MouseInputSource, juce::Point<float> at) { puts.push_back (at); });
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    Steps p;
+    {
+        Window window;
+        window.getPeer()->setBounds ({ 40, 60, 600, 300 }, false);
+        auto* knob = new st::Knob (p.param ("gain"), &p.undoManager);
+        auto* box = new st::NumberBox (p.param ("mix"), &p.undoManager);
+        window.addAndMakeVisible (knob);
+        window.addAndMakeVisible (box);
+        knob->setBounds (100, 100, 80, 100);
+        box->setBounds (300, 150, 80, 24);
+
+        // made-up events, as tests and the multiview send them: the real pointer is left alone
+        dragBy (*knob, { 40.0f, 40.0f }, { 0.0f, -30.0f });
+        check (puts.empty() && ! source.isUnboundedMouseMovementEnabled() && p.plain ("gain") > 2.0f, "made-up events turn the knob and leave the real pointer alone");
+
+        // JUCE's own way in, as with a mouse
+        auto time = juce::Time::currentTimeMillis() + 100000;
+        auto send = [&] (juce::Point<float> at, int buttons) { window.getPeer()->handleMouseEvent (juce::MouseInputSource::InputSourceType::mouse, at, M (buttons), 0.0f, 0.0f, time += 400); };
+        bool hidden = false;
+        auto drag = [&] (juce::Point<float> from, float by)
+        {
+            puts.clear();
+            send (from, 0);
+            send (from, M::leftButtonModifier);
+            for (float y = 1.0f; y <= by; y += 1.0f) send (from.translated (0.0f, -y), M::leftButtonModifier);
+            hidden = source.isUnboundedMouseMovementEnabled();
+            send (from.translated (0.0f, -by), 0);
+        };
+        p.set ("gain", 0.0f);
+        drag ({ 140.0f, 140.0f }, 30.0f);
+        check (hidden && puts.size() == 1 && puts[0].getDistanceFrom ({ 180.0f, 200.0f }) < 0.5f && near (p.plain ("gain"), 3.0f, 0.02f) && ! source.isUnboundedMouseMovementEnabled(),
+               "a real drag hides it, turns by 3 dB in 30 px and puts it back where it was pressed");
+        drag ({ 340.0f, 160.0f }, 48.0f);
+        check (puts.size() == 1 && puts[0].getDistanceFrom ({ 380.0f, 220.0f }) < 0.5f && near (p.plain ("mix"), 60.0f, 0.02f), "so does a number");
+        puts.clear();
+        window.click (*knob, { 40.0f, 40.0f });
+        check (puts.empty(), "a click moves nothing");
+    }
+    {
+        // a card of another plug-in: it says that it wants the pointer, and the one that shows the card holds it
+        static std::vector<juce::String> sent;
+        static int answer = 1;
+        static st::shared::InstanceApi api { (juce::uint32) sizeof (st::shared::InstanceApi),
+            [] (void*, char* kind, int n, char* track, int m, uint32_t* argb, int* number) { juce::String ("ST Other").copyToUTF8 (kind, (size_t) n); juce::String ("Other").copyToUTF8 (track, (size_t) m); *argb = 0; *number = 1; },
+            [] (void*) -> uint64_t { return 7; }, [] (uint64_t) {}, [] (uint64_t, int) { return 250; }, [] (uint64_t, int, int) {},
+            [] (uint64_t, uint32_t*, int, int, int, float) { return 0; },
+            [] (uint64_t, int type, float, float, uint32_t mods, float wx, float wy, int)
+            {
+                if (type != st::shared::mouseMove && type != st::shared::mouseExit) sent.push_back (juce::String (type) + ":" + juce::String (mods) + ":" + juce::String (wx) + ":" + juce::String (wy));
+                return type == st::shared::mouseDown ? answer : 1;
+            },
+            [] (void*, char* name, int n, char* glyph, int g, char* words, int w) { juce::String ("Other").copyToUTF8 (name, (size_t) n); juce::String ("M1 1L9 9").copyToUTF8 (glyph, (size_t) g); juce::String().copyToUTF8 (words, (size_t) w); },
+            [] (void*, int) { return 0; } };
+        constexpr uint64_t uid = 987654321;
+        auto& shared = st::shared::getSharedRegistry();
+        st::shared::lockSharedMutex (shared.lock);
+        shared.instances[shared.count++] = { uid, &api, &api };
+        st::shared::unlockSharedMutex (shared.lock);
+        {
+            Window window;
+            window.getPeer()->setBounds ({ 0, 0, 1000, 600 }, false);
+            window.setBounds (0, 0, 1000, 600);
+            auto* mv = new st::MultiView (p);
+            window.addAndMakeVisible (mv);
+            mv->setBounds (window.getLocalBounds());
+            auto settle = [&] { for (int i = 0; i < 40; ++i) mv->tick (0.02); };
+            settle();
+            mv->openCard (uid);
+            settle();
+            auto* view = mv->getModuleComponent (uid);
+            check (view != nullptr, "a card of another plug-in");
+            if (view != nullptr)
+            {
+                auto time = juce::Time::currentTimeMillis() + 300000;
+                const auto at = window.getLocalPoint (view, view->getLocalBounds().toFloat().getCentre());
+                auto drag = [&]
+                {
+                    puts.clear();
+                    for (auto [dy, buttons] : { std::pair { 0.0f, 0 }, { 0.0f, (int) M::leftButtonModifier }, { -20.0f, (int) M::leftButtonModifier }, { -40.0f, (int) M::leftButtonModifier }, { -40.0f, 0 } })
+                        window.getPeer()->handleMouseEvent (juce::MouseInputSource::InputSourceType::mouse, at.translated (0.0f, dy), M (buttons), 0.0f, 0.0f, time += 400);
+                    return (int) puts.size();
+                };
+                answer = st::shared::kHoldPointer;
+                const int held = drag();
+                const bool back = held == 1 && puts[0].getDistanceFrom (at) < 0.5f;
+                answer = 1;
+                check (back && drag() == 0, "its knob wants the pointer: held here and put back; a picture, or an older plug-in, does not");
+                sent.clear();
+                turn (*view, { 20.0f, 20.0f }, { 0.01f, 0.25f, true, true, true });
+                turn (*view, { 20.0f, 20.0f }, { 0.25f, 0.0f });
+                check (sent.size() == 2 && sent[0] == juce::String (st::shared::mouseWheel) + ":" + juce::String (16 + 64 + 128) + ":-0.01:-0.25" && sent[1] == juce::String (st::shared::mouseWheel) + ":16:0.25:0",
+                       "what kind of wheel it is goes along (" + juce::StringArray (sent.data(), (int) sent.size()).joinIntoString (", ") + ")");
+            }
+        }
+        st::shared::lockSharedMutex (shared.lock);
+        for (int i = 0; i < shared.count; ++i)
+            if (shared.instances[i].uid == uid) { shared.instances[i] = shared.instances[shared.count - 1]; --shared.count; break; }
+        st::shared::unlockSharedMutex (shared.lock);
+    }
+    {
+        // the other side of it, as an older and a new plug-in send it
+        OnTrack owner ("Track");
+        for (const auto& info : st::InstanceRegistry::get().getAllInstances())
+        {
+            if (info.uid != owner.getInstanceUid()) continue;
+            const auto view = info.api->createView (info.ctx);
+            info.api->setViewSize (view, 680, 148);
+            OnTrack::View card (owner);
+            card.setSize (680, 148);
+            const auto knob = card.getKnob (1)->getBounds().toFloat().getCentre();     // Gain, -60..12 dB
+            auto send = [&] (int type, float y, unsigned bits, float wheel = 0.0f) { return info.api->mouse (view, type, knob.x, knob.y + y, bits, 0.0f, wheel, 1); };
+            owner.set ("gain", 0.0f);
+            const int onKnob = send (st::shared::mouseDown, 0.0f, st::shared::modLeft);
+            send (st::shared::mouseDrag, -32.0f, st::shared::modLeft);
+            send (st::shared::mouseDrag, -64.0f, st::shared::modLeft | st::shared::modShift);
+            send (st::shared::mouseUp, -64.0f, 0);
+            const float dragged = owner.plain ("gain");
+            const int onPicture = info.api->mouse (view, st::shared::mouseDown, 10.0f, 130.0f, st::shared::modLeft, 0.0f, 0.0f, 1);
+            info.api->mouse (view, st::shared::mouseUp, 10.0f, 130.0f, 0, 0.0f, 0.0f, 1);
+            check (onKnob == st::shared::kHoldPointer && onPicture == 1 && near (dragged, (32.0f + 6.4f) * 72.0f / 640.0f, 0.01f),
+                   "a knob on a card asks for the pointer, its picture doesn't (" + juce::String (dragged) + " dB)");
+            owner.set ("gain", 0.0f);
+            send (st::shared::mouseWheel, 0.0f, 0, 0.25f);
+            const float notch = owner.plain ("gain");
+            for (int i = 0; i < 16; ++i) send (st::shared::mouseWheel, 0.0f, st::shared::modSmooth, 1.0f / 512.0f);
+            const float smooth = owner.plain ("gain");
+            send (st::shared::mouseWheel, 0.0f, st::shared::modSmooth | st::shared::modInertial, 0.25f);
+            check (near (notch, 0.2f) && near (smooth, 0.4f) && near (owner.plain ("gain"), smooth), "a notch is 0.2 dB, 16 points on a trackpad too, nothing after the fingers have left");
+            info.api->destroyView (view);
+        }
+    }
+    st::HeldPointer::put = real;
+}
+
+/** Two parameters on one knob (Knob::setLowerRange). */
+void testLowerRange()
+{
+    std::printf ("A lower range\n");
+    using namespace st::testing;
+    Steps p;
+    auto &main = p.param ("release"), &low = p.param ("fast");
+    juce::Component root;
+    root.setSize (300, 200);
+    st::Knob knob (main, &p.undoManager, "Release"), plain (main, &p.undoManager, "Release");
+    for (auto* k : { &knob, &plain }) { root.addAndMakeVisible (k); k->setBounds (k == &knob ? 0 : 150, 0, 120, 140); }
+    const auto untouched = plain.createComponentSnapshot (plain.getLocalBounds(), true, 2.0f);
+    knob.setLowerRange (&low, 0.12f);
+    const auto at = knob.getDialBounds().getCentre();
+    auto both = [&] (float ms, float fast) { p.set ("release", ms); p.set ("fast", fast); p.settle(); };
+    auto value = [&] { return knob.getPlainValue(); };
+
+    both (5.0f, 5.0f);
+    check (near (value(), 5.0f) && near (knob.getDialPosition(), 0.12f) && knob.getValueText() == "5.00 ms", "at the joint: " + knob.getValueText());
+    both (5.0f, 0.1f);
+    check (near (value(), 0.1f) && near (knob.getDialPosition(), 0.0f) && near (st::params::joinedValue (main, low), 0.1f), "at the bottom: " + knob.getValueText());
+    both (100.0f, 0.5f);
+    check (near (value(), 100.0f) && knob.getDialPosition() > 0.4f, "above the joint the lower one says nothing: " + knob.getValueText());
+
+    if (gShots.isNotEmpty())
+    {
+        // below, at and above the joint, in the looks a knob has, every other one with modulation
+        juce::Image sheet (juce::Image::ARGB, 2 * 6 * 110, 2 * 3 * 120, true);
+        {
+            juce::Graphics g (sheet);
+            g.fillAll (st::Theme::get().bg1);
+            int i = 0;
+            for (const auto look : { st::Knob::Look::glass, st::Knob::Look::dial, st::Knob::Look::classic })
+                for (const float ms : { 0.1f, 1.0f, 5.0f, 5.2f, 100.0f, 2500.0f })
+                {
+                    st::Knob k (main, nullptr, "Release");
+                    k.setLook (look);
+                    if (look == st::Knob::Look::dial) k.setRimParameter (&p.param ("out"), "Out");
+                    k.setLowerRange (&low);
+                    k.setShowValueAlways (true);
+                    k.setModulationSource ([n = i] { return st::ModulationDisplay { n % 2 == 0, 0.0f, 0.3f, 0.1f, {} }; });
+                    k.setBounds (0, 0, 110, 110);
+                    both (ms, juce::jmin (ms, 5.0f));
+                    st::pumpMessages (0.05);
+                    g.drawImageAt (k.createComponentSnapshot (k.getLocalBounds(), false, 2.0f), 220 * (i % 6), 240 * (i / 6) + 10);
+                    ++i;
+                }
+        }
+        juce::ImageComponent all;
+        all.setImage (sheet);
+        all.setSize (sheet.getWidth() / 2, sheet.getHeight() / 2);
+        shoot (all, "lower-range", "knob-");
+    }
+
+    // a drag from the top to the bottom and back: the value goes in one direction, without a stop or a jump
+    for (const bool upwards : { false, true })
+    {
+        both (upwards ? 5.0f : 50.0f, upwards ? 0.1f : 5.0f);
+        Heard hearsMain (main), hearsLow (low);
+        const float from = value();
+        float was = from, most = 1.0f;
+        int still = 0, longest = 0, wrong = 0;
+        knob.mouseDown (mouseEvent (knob, at));
+        int i = 0;
+        for (; i < 480 && (upwards ? value() < 50.0f : value() > 0.1f); ++i)
+        {
+            knob.mouseDrag (mouseEvent (knob, at.translated (0.0f, (upwards ? -1.0f : 1.0f) * (float) (i + 1))));
+            const float now = value(), by = upwards ? now / was : was / now;
+            still = juce::approximatelyEqual (now, was) ? still + 1 : 0;  // (right above the joint a pixel is less than the 0.01 ms it is rounded to)
+            longest = juce::jmax (longest, still);
+            if (by < 1.0f) ++wrong;
+            most = juce::jmax (most, by);
+            was = now;
+        }
+        knob.mouseUp (mouseEvent (knob, at.translated (0.0f, (upwards ? -1.0f : 1.0f) * (float) i)));
+        const auto name = p.undoManager.getUndoDescription();
+        const bool clean = ! upwards || near (p.plain ("fast"), 5.0f);
+        check (i < 480 && longest < 6 && wrong == 0 && most < 1.2f && clean && hearsMain.fine() && hearsLow.fine() && hearsMain.gestures == 1 && hearsLow.gestures == 1,
+               juce::String (upwards ? "up" : "down") + " through the joint in " + juce::String (i) + " px, at most x" + juce::String (most, 2) + " per pixel, never still for more than " + juce::String (longest) + ", one gesture each, \"" + name + "\"");
+        p.undoLastStep();
+        check (near (value(), from) && p.steps() == 0, "one undo step for both");
+    }
+    {
+        both (100.0f, 5.0f);
+        Heard hearsLow (low);
+        dragBy (knob, at, { 0.0f, 20.0f });
+        check (hearsLow.gestures == 0 && hearsLow.changes == 0, "above the joint the host hears nothing of the lower one");
+    }
+    {
+        // the wheel, down to the bottom and up again
+        both (20.0f, 5.0f);
+        Heard hearsMain (main), hearsLow (low);
+        int notches = 0, stuck = 0;
+        for (; value() > 0.1f && notches < 500; ++notches) { const float was = value(); turn (knob, at, down); stuck += value() < was ? 0 : 1; }
+        const int downwards = notches;
+        for (; value() < 20.0f && notches < 1000; ++notches) { const float was = value(); turn (knob, at, up); stuck += value() > was ? 0 : 1; }
+        check (stuck == 0 && notches < 200 && hearsMain.fine() && hearsLow.fine() && near (p.plain ("fast"), 5.0f), "the wheel: " + juce::String (downwards) + " notches down, " + juce::String (notches - downwards) + " up, none without a change");
+        p.undoLastStep();
+        check (near (value(), 20.0f) && p.steps() == 0, "one undo step for the turn");
+        both (5.0f, 5.0f);
+        turn (knob, at, down, shiftKey);
+        const float fine = value();
+        both (5.0f, 5.0f);
+        turn (knob, at, up, shiftKey);
+        check (fine < 5.0f && fine > 4.7f && value() > 5.0f && value() < 5.1f, "from the joint with Shift: " + juce::String (fine) + " and " + juce::String (value()));
+        both (5.2f, 5.0f);
+        int points = 0;
+        for (; value() > 4.0f && points < 2000; ++points) turn (knob, at, { 0.0f, -1.0f / 512.0f, true });
+        check (points < 400, "a trackpad's smallest moves get through too (" + juce::String (points) + ")");
+    }
+    for (const auto& [text, ms, fast] : { std::tuple { "0.5", 0.5f, 0.5f }, { "0,25 ms", 0.25f, 0.25f }, { "40", 40.0f, 5.0f }, { "3", 3.0f, 3.0f }, { "1 s", 1000.0f, 5.0f }, { "0.5", 0.5f, 0.5f }, { "5", 5.0f, 5.0f }, { "0.01", 0.1f, 0.1f }, { "words", 0.1f, 0.1f } })
+    {
+        p.settle();
+        type (knob, at, text);
+        check (near (value(), ms, 0.002f) && near (p.plain ("fast"), fast, 0.002f) && p.steps() == (juce::String (text) == "words" ? 0 : 1), "typed \"" + juce::String (text) + "\": " + knob.getValueText());
+    }
+    both (5.0f, 0.5f);
+    click (knob, at, juce::ModifierKeys::commandModifier);
+    check (near (p.plain ("release"), 100.0f, 0.01f) && near (p.plain ("fast"), 5.0f) && p.steps() == 1, "a reset takes both back, in one step");
+    knob.getResetValue = [] { return 2.0f; };
+    click (knob, at, juce::ModifierKeys::altModifier);
+    check (near (value(), 2.0f), "also to a value of its own below the joint");
+    knob.getResetValue = nullptr;
+    both (100.0f, 5.0f);
+    knob.valueToText = [] (float v) { return juce::String (v, 1) + "!"; };
+    both (5.0f, 0.5f);
+    check (knob.getValueText() == "0.5!", "a text of one's own gets the value of both");
+    knob.setLowerRange (nullptr);
+    knob.valueToText = nullptr;
+    both (100.0f, 5.0f);
+    const auto again = knob.createComponentSnapshot (knob.getLocalBounds(), true, 2.0f);
+    bool same = true;
+    for (int y = 0; y < again.getHeight(); ++y) for (int x = 0; x < again.getWidth(); ++x) same = same && again.getPixelAt (x, y) == untouched.getPixelAt (x, y);
+    check (same, "without it the knob is the one it was");
+    check (checkGestures (root, [] (bool ok, const juce::String& what) { if (! ok) check (ok, what); }) == 2, "the family's gestures");
+}
+
+//==============================================================================
 void testBlur()
 {
     std::cout << "Blur" << std::endl;
@@ -2674,7 +3219,7 @@ int main (int argc, char** argv)
     {
         juce::ScopedJuceInitialiser_GUI juceInit;
         const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "arrival", testArrival }, { "restore", testRestoring }, { "wait", testWaiting }, { "older", testPreparing }, { "learned", testLearned }, { "told", testTold }, { "undo", testUndo }, { "keys", testKeys }, { "prompt", testPrompt },
-                                                            { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased }, { "multiview", testMultiView }, { "blur", testBlur }, { "clock", testClock },
+                                                            { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased }, { "multiview", testMultiView }, { "feel", testFeel }, { "pointer", testPointer }, { "lower", testLowerRange }, { "blur", testBlur }, { "clock", testClock },
                                                             { "glass", testGlass }, { "imageinpath", testImageInPath }, { "still", testStillPicture }, { "limit", testPictureLimit } };
         for (const auto& [name, test] : parts)
             if (only.isEmpty() || only.contains (name)) test();

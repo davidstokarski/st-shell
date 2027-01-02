@@ -971,6 +971,119 @@ void testNumberBoxModulation()
 }
 
 //==============================================================================
+juce::Component* withTooltip (juce::Component& c, const juce::String& part)
+{
+    if (auto* tips = dynamic_cast<juce::SettableTooltipClient*> (&c); tips != nullptr && tips->getTooltip().contains (part)) return &c;
+    for (auto* child : c.getChildren())
+        if (auto* hit = withTooltip (*child, part)) return hit;
+    return nullptr;
+}
+
+/** The modulation's own controls move at the family's speed (Gestures.h), as the knobs in ShellTests do. */
+void testFeel()
+{
+    using namespace st::testing;
+    std::printf ("How the modulation's controls feel\n");
+    Config cfg;
+    StripProcessor proc (cfg);
+    ModMatrix m (proc.apvts, cfg);
+    for (auto* id : { "mix", "drive" }) m.addTarget (id);
+    m.prepare (kSr, 512);
+    juce::Component root;
+    root.setBounds (0, 0, 1000, 470);
+    st::ModulationStrip strip (m);
+    st::ModulationPanel panel (m);
+    root.addAndMakeVisible (strip);
+    root.addAndMakeVisible (panel);
+    strip.setBounds (0, 370, 1000, st::ModulationStrip::preferredHeight);
+    panel.setBounds (0, 200, 720, st::ModulationPanel::preferredHeight);
+    st::Knob dial (*proc.apvts.getParameter ("mix"), &proc.undo, "Mix");
+    dial.setLook (st::Knob::Look::dial);
+    dial.setRimParameter (proc.apvts.getParameter ("drive"), "Drive");
+    root.addAndMakeVisible (dial);
+    dial.setBounds (0, 0, 170, 190);
+    st::ModulationBinder binder (m, root, &panel);
+
+    const int shift = juce::ModifierKeys::shiftModifier;
+    auto drag = [] (juce::Component& c, juce::Point<float> at, juce::Point<float> by, int mods = 0)
+    {
+        c.mouseDown (mouseEvent (c, at));
+        for (int i = 1; i <= 24; ++i) c.mouseDrag (mouseEvent (c, at, 1, mods).withNewPosition (at + by * ((float) i / 24.0f)));
+        c.mouseUp (mouseEvent (c, at).withNewPosition (at + by));
+    };
+    auto wheel = [] (juce::Component& c, juce::Point<float> at, float y, int mods = 0, bool smooth = false, bool inertial = false)
+    {
+        c.mouseWheelMove (mouseEvent (c, at, 1, mods), { 0.0f, y, false, smooth, inertial });
+    };
+    auto steps = [&proc] { proc.apvts.copyState(); return proc.undo.getUndoDescriptions().size(); };
+
+    // a macro's tile (it starts to turn after a few pixels: a click opens its editor)
+    if (auto* tile = withTooltip (strip, "drag the fader"))
+    {
+        auto& macro = *proc.apvts.getParameter (m.getParamId (SourceId::macro (0), ""));
+        const auto at = juce::Point<float> ((float) tile->getWidth() * 0.5f, (float) tile->getHeight() * 0.5f);
+        auto by = [&] (float pixels, int mods) { macro.setValueNotifyingHost (0.2f); drag (*tile, at, { 0.0f, -pixels }, mods); return macro.getValue() - 0.2f; };
+        const float coarse = by (240.0f, 0), fine = by (240.0f, shift);
+        check (std::abs (coarse - 230.0f / 480.0f) < 0.002f && std::abs (fine - 46.0f / 480.0f) < 0.002f, fmt ("a macro: 480 px are its range, Shift a fifth (%.3f, %.3f)", (double) coarse, (double) fine));
+        macro.setValueNotifyingHost (0.2f);
+        wheel (*tile, at, 0.25f);
+        const float notch = macro.getValue();
+        wheel (*tile, at, 0.25f, 0, true, true);
+        check (std::abs (notch - 0.205f) < 1.0e-4f && juce::exactlyEqual (macro.getValue(), notch), "a macro takes the wheel");
+    }
+    else check (false, "a macro's tile");
+
+    // depth on the two arcs of a dial
+    m.addRouting (SourceId::lfo (0), "mix", 0.1f);
+    m.addRouting (SourceId::lfo (0), "drive", 0.1f);
+    m.dispatchPendingMessages();
+    for (int i = 0; i < 5; ++i) { m.advance (kChunk); juce::MessageManager::getInstance()->runDispatchLoopUntil (40); }
+    const auto d = dial.getDialBounds();
+    for (const auto& [id, r] : { std::pair { "mix", 0.9333f }, { "drive", 0.866f } })
+    {
+        const auto at = d.getCentre().translated (0.0f, -d.getHeight() * 0.5f * r);
+        auto depth = [&, target = id] { return m.getRouting (SourceId::lfo (0), target)->depth; };
+        m.setRoutingDepth (SourceId::lfo (0), id, 0.1f);
+        drag (dial, at, { 0.0f, -96.0f });
+        const float coarse = depth() - 0.1f;
+        m.setRoutingDepth (SourceId::lfo (0), id, 0.1f);
+        drag (dial, at, { 0.0f, -96.0f }, shift);
+        check (std::abs (coarse - 0.2f) < 0.002f && std::abs (depth() - 0.14f) < 0.002f, fmt ("depth of %s on its arc: 480 px are 100 %% (%.3f, with Shift %.3f)", id, (double) coarse, (double) depth() - 0.1));
+    }
+    wheel (dial, d.getCentre().translated (0.0f, -d.getHeight() * 0.5f * 0.7f), 0.25f);
+    check (std::abs (proc.apvts.getParameter ("drive")->getValue() - 0.505f) < 1.0e-4f && std::abs (proc.apvts.getParameter ("mix")->getValue() - 0.5f) < 1.0e-4f, "the wheel over the ring turns the ring");
+
+    // the amount in the panel
+    panel.selectSource (0);
+    m.dispatchPendingMessages();
+    if (auto* slider = withTooltip (panel, "Depth: drag"))
+    {
+        auto depth = [&] { return m.getRouting (SourceId::lfo (0), "mix")->depth; };
+        auto set = [&] (float v) { m.setRoutingDepth (SourceId::lfo (0), "mix", v); m.dispatchPendingMessages(); proc.undo.clearUndoHistory(); };
+        const juce::Point<float> at (30.0f, (float) slider->getHeight() * 0.5f);
+        set (0.0f);
+        drag (*slider, at, { 96.0f, 0.0f });
+        const float coarse = depth();
+        set (0.0f);
+        drag (*slider, at, { 96.0f, 0.0f }, shift);
+        check (std::abs (coarse - 0.4f) < 0.002f && std::abs (depth() - 0.08f) < 0.002f, fmt ("the amount: 480 px are its range, Shift a fifth (%.3f, %.3f)", (double) coarse, (double) depth()));
+        set (0.0f);
+        wheel (*slider, at, 0.25f);
+        const float notch = depth();
+        wheel (*slider, at, 0.25f);
+        const int n = steps();
+        set (0.0f);
+        wheel (*slider, at, 0.25f, shift);
+        const float fine = depth();
+        set (0.0f);
+        for (int i = 0; i < 64; ++i) wheel (*slider, at, 1.0f / 512.0f, 0, true);
+        check (std::abs (notch - 0.01f) < 1.0e-4f && n == 1 && std::abs (fine - 0.0025f) < 1.0e-4f && std::abs (depth() - 0.04f) < 0.001f,
+               fmt ("a notch is 1 %% (%.4f), with Shift a quarter (%.4f), a turn one undo step (%d), small moves get out of the detent (%.4f)", (double) notch, (double) fine, n, (double) depth()));
+    }
+    else check (false, "the amount's slider");
+}
+
+//==============================================================================
 void testUpdateCheck()
 {
     std::printf ("\nUpdate check\n");
@@ -1027,6 +1140,7 @@ int main()
         testGestures();
         testStrip();
         testNumberBoxModulation();
+        testFeel();
         testUpdateCheck();
     }
 

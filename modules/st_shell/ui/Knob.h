@@ -137,7 +137,7 @@ public:
     /** Where the dial stands, 0..1 of its travel: what a subclass draws instead of getNormalised() if it can have a lower range. */
     float getDialPosition() const;
     /** The same for any value of the main parameter (0..1), e.g. the ends of its modulation. */
-    float dialPositionOf (float normalised) const noexcept { return lowerShare + (1.0f - lowerShare) * normalised; }
+    float dialPositionOf (float normalised) const noexcept;
 
     /** Where modulation connections should attach (local coords, next to the caption). */
     juce::Point<float> getModulationAnchor() const;
@@ -259,7 +259,8 @@ private:
     // setLowerRange
     juce::RangedAudioParameter* lowerParam = nullptr;
     std::unique_ptr<juce::ParameterAttachment> lowerAttachment;
-    float lowerShare = 0.0f, wheelAt = 0.0f;           // wheelAt: where the wheel is, not rounded
+    float lowerShare = 0.0f, lowerEnd = 0.0f;          // lowerEnd: where the main one leaves its minimum (a skewed range rests there for a while)
+    float wheelAt = 0.0f;                              // where the wheel is, not rounded
     bool mainHeld = false, lowerHeld = false;          // in a gesture for the host
     bool inLowerRange() const;
     juce::RangedAudioParameter& paramInUse() const { return inLowerRange() ? *lowerParam : param; }

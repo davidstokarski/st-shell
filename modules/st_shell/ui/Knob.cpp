@@ -100,6 +100,13 @@ void ValueEntry::closeAny (const juce::Component* notOf)
 }
 
 //==============================================================================
+/** Adds the parameter's label where its text doesn't bring a unit of its own ("1.20 s" of a time in ms does). */
+static juce::String withUnit (const juce::RangedAudioParameter& p, const juce::String& text)
+{
+    const auto label = p.getLabel();
+    return label.isEmpty() || text.endsWith (label) || (label == "ms" && text.endsWith (" s")) ? text : text + " " + label;
+}
+
 void gesture::begin (juce::ParameterAttachment& a, juce::UndoManager* undo)
 {
     StateUndoManager::takeValuesOf (undo);       // what changed until now belongs to the step before
@@ -129,9 +136,7 @@ void gesture::nameStep (juce::RangedAudioParameter& p, juce::UndoManager* undo, 
     StateUndoManager::takeValuesOf (undo);
     if (dynamic_cast<StateUndoManager*> (undo) != nullptr && undo->getNumActionsInCurrentTransaction() == 0) return;      // a click that changed nothing
     const auto& of = shown != nullptr ? *shown : p;
-    auto value = of.getCurrentValueAsText();
-    if (const auto label = of.getLabel(); label.isNotEmpty() && ! value.endsWith (label)) value << " " << label;
-    undo->setCurrentTransactionName (p.getName (48) + "  " + value);
+    undo->setCurrentTransactionName (p.getName (48) + "  " + withUnit (of, of.getCurrentValueAsText()));
 }
 
 //==============================================================================
@@ -401,8 +406,7 @@ juce::String Knob::getValueText() const
 {
     if (valueToText) return valueToText (getPlainValue());
     const auto& p = paramInUse();
-    const auto text = p.getText (inLowerRange() ? p.getValue() : normValue, 32);
-    return text + (p.getLabel().isNotEmpty() && ! text.endsWith (p.getLabel()) ? " " + p.getLabel() : juce::String());
+    return withUnit (p, p.getText (inLowerRange() ? p.getValue() : normValue, 32));
 }
 
 //==============================================================================
@@ -411,7 +415,9 @@ void Knob::setLowerRange (juce::RangedAudioParameter* low, float share)
     endBoth();
     lowerAttachment.reset();
     lowerParam = low;
-    lowerShare = low != nullptr ? juce::jlimit (0.02f, 0.5f, share) : 0.0f;
+    lowerShare = juce::jlimit (0.02f, 0.5f, share);
+    const auto& range = param.getNormalisableRange();
+    lowerEnd = juce::jlimit (0.0f, 0.5f, range.convertTo0to1 (range.start + 0.5f * range.interval));
     if (low != nullptr) lowerAttachment = std::make_unique<juce::ParameterAttachment> (*low, [this] (float) { valueChanged(); });
     valueChanged();
 }
@@ -424,8 +430,13 @@ float Knob::getDialPosition() const { return inLowerRange() ? lowerShare * lower
 
 std::pair<float, float> Knob::bothAt (float n) const
 {
-    if (n < lowerShare) return { 0.0f, n / lowerShare };
-    return { (n - lowerShare) / (1.0f - lowerShare), 1.0f };
+    if (n <= lowerShare) return { 0.0f, n / lowerShare };
+    return { lowerEnd + (1.0f - lowerEnd) * (n - lowerShare) / (1.0f - lowerShare), 1.0f };
+}
+
+float Knob::dialPositionOf (float n) const noexcept
+{
+    return lowerParam == nullptr ? n : lowerShare + (1.0f - lowerShare) * juce::jmax (0.0f, n - lowerEnd) / (1.0f - lowerEnd);
 }
 
 void Knob::beginBoth()
