@@ -1,7 +1,13 @@
 namespace st
 {
 
-bool feel::isDecibels (const juce::RangedAudioParameter& p) { return p.getLabel().trim() == "dB"; }
+bool feel::isDecibels (const juce::RangedAudioParameter& p)
+{
+    if (const auto unit = p.getLabel().trim(); unit.isNotEmpty()) return unit == "dB";
+    // a parameter may keep its unit in the text alone; what only reads like decibels (a level of 0..100) has another number at its top
+    const auto top = p.getText (1.0f, 64);
+    return top.trimEnd().endsWith ("dB") && std::abs (top.getFloatValue() - p.convertFrom0to1 (1.0f)) < 0.06f;
+}
 
 float feel::pixelsFor (const juce::RangedAudioParameter& p)
 {

@@ -18,6 +18,7 @@ namespace feel
     constexpr float sideways = 0.35f;           // how much a sideways move counts while dragging up and down
     constexpr float entryPixels = 24.0f;        // per entry, where a control only has a few: half the travel at least, all of it at most
 
+    /** By its label, or by its text where the label is empty. */
     bool isDecibels (const juce::RangedAudioParameter&);
     /** Pixels for the whole range of this parameter. */
     float pixelsFor (const juce::RangedAudioParameter&);

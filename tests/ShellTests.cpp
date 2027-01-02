@@ -2640,6 +2640,17 @@ void testFeel()
         check (near (p.plain ("mix"), 53.5f, 0.01f), "sideways counts a third (" + juce::String (p.plain ("mix")) + ")");
     }
     {
+        // decibels also without a label, when the text brings the unit along; a level of 0..100 that is only read in dB is none
+        auto made = [] (juce::NormalisableRange<float> range, std::function<juce::String (float, int)> text)
+        {
+            return juce::AudioParameterFloat (juce::ParameterID { "x", 1 }, "X", range, 0.0f, juce::AudioParameterFloatAttributes().withStringFromValueFunction (std::move (text)));
+        };
+        const auto out = made ({ -48.0f, 12.0f }, [] (float v, int) { return (v > 0.0f ? "+" : "") + juce::String (v, 1) + " dB"; });
+        const auto level = made ({ 0.0f, 100.0f }, [] (float v, int) { return juce::String (juce::Decibels::gainToDecibels (0.0001f * v * v), 1) + " dB"; });
+        check (st::feel::isDecibels (out) && near (st::feel::pixelsFor (out), 600.0f) && near (out.convertFrom0to1 (st::feel::wheelTarget (out, 0.5f, 1.0f)), -17.8f, 0.001f)
+                   && ! st::feel::isDecibels (level) && near (st::feel::pixelsFor (level), 480.0f), "decibels are known by their text, too");
+    }
+    {
         // a bar that lies on its side: to the right or up is more, both count the same
         auto goes = [&] (juce::Point<float> by)
         {
