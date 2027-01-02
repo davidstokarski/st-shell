@@ -14,6 +14,8 @@ public:
     void setOnColour (juce::Colour c) { onColour = c; repaint(); }
     /** Inverted chips light up when the parameter is OFF (e.g. "bypass" displayed as "active"). */
     void setInverted (bool b) { inverted = b; repaint(); }
+    /** For a listening switch ("Delta"): a click switches it as ever, pressed and held it is on until released. */
+    void setPressAndHold (bool b) { pressAndHold = b; }
     /** Hardware-style grey button face (classic style). */
     void setGreyStyle (bool b) { grey = b; repaint(); }
     /** Text only with a small indicator light (footer style). */
@@ -23,13 +25,15 @@ public:
     void paint (juce::Graphics&) override;
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
     void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    void mouseDown (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
 
 private:
     juce::String text;
     juce::Colour onColour;
     std::optional<icons::Icon> icon;
-    bool inverted = false, grey = false, flat = false;
+    bool inverted = false, grey = false, flat = false, pressAndHold = false, wasOn = false;
+    double pressedAt = 0.0;
 };
 
 //==============================================================================
@@ -106,15 +110,19 @@ private:
 };
 
 //==============================================================================
-/** Draggable numeric readout (compact parameter editor). The knobs' gestures: double-click types, Cmd-click resets. */
-class NumberBox : public ParameterControl
+/** Draggable numeric readout (compact parameter editor). The knobs' gestures: double-click types, Cmd-click resets.
+
+    Where its parameter is a modulation target, st::ModulationBinder makes it take modulation like a knob: drop a source on it, or
+    right-click. The number stays at what is set; a bar below it shows how far modulation goes (drag the bar = depth), the dot on it
+    where the value is now. */
+class NumberBox : public ParameterControl, public juce::DragAndDropTarget, public ModulationZones
 {
 public:
     NumberBox (juce::RangedAudioParameter&, juce::UndoManager*, const juce::String& caption = {});
 
     void paint (juce::Graphics&) override;
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
-    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { barHover = false; repaint(); }
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
@@ -125,12 +133,40 @@ public:
     /** Text only: dim caption + value (footer style). */
     void setFlatStyle (bool b) { flat = b; repaint(); }
 
+    int getNumModulationZones() const override { return 1; }
+    juce::RangedAudioParameter* getModulationZoneParameter (int) const override { return &param; }
+    void setModulationZoneBinding (int, Binding) override;
+    void setModulationZoneHint (int, bool show, juce::Colour) override;
+    juce::Point<float> getModulationZoneAnchor (int) const override { return { (float) getWidth() * 0.5f, getTextArea().getBottom() }; }
+    juce::Rectangle<float> getModulationZoneBounds (int) const override { return getTextArea(); }
+    /** The bar below the number while something is routed to it (local; empty = nothing is). */
+    juce::Rectangle<float> getModulationBar() const;
+    void mouseMove (const juce::MouseEvent&) override;
+    bool isInterestedInDragSource (const SourceDetails&) override;
+    void itemDragEnter (const SourceDetails&) override;
+    void itemDragExit (const SourceDetails&) override { dropHover = false; repaint(); }
+    void itemDropped (const SourceDetails&) override;
+
 private:
     juce::String caption;
     juce::Colour accent;
     bool flat = false;
     ValueDrag drag;
     void showTextEntry();
+
+    // modulation
+    Binding modulation;
+    ModulationDisplay mod;
+    std::unique_ptr<FrameClock> modClock;
+    ValueDrag depthDrag;
+    float depthSign = 1.0f;
+    bool barHover = false, dropHint = false, dropHover = false;
+    juce::Colour dropColour;
+    juce::Rectangle<float> getTextArea() const { return getLocalBounds().toFloat().withSizeKeepingCentre ((float) getWidth(), juce::jmin (24.0f, (float) getHeight())); }
+    juce::Rectangle<float> getModulationTrack() const;
+    bool overModulationBar (juce::Point<float>) const;
+    void updateModulation();
+    void paintModulation (juce::Graphics&);
 };
 
 //==============================================================================

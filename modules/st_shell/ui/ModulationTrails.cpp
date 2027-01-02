@@ -118,6 +118,13 @@ juce::Path ModulationTrails::makeTrailPath (const Link& l)
 {
     const float rise = l.from.y - l.to.y;
     juce::Path p;
+    if (l.below)
+    {
+        const float bend = juce::jmax (4.0f, -rise * 0.6f);
+        p.startNewSubPath (l.from);
+        p.cubicTo (l.from.x, l.from.y + bend, l.to.x, l.to.y - bend, l.to.x, l.to.y);
+        return p;
+    }
     if (Theme::get().isSilk())
     {
         // short rises stay short: a flat S that leaves and arrives vertically
@@ -248,6 +255,7 @@ void ModulationTrails::update (double dt)
             continue;
 
         const auto from = getLocalPoint (strip.getComponent(), *conn - juce::Point<float> (0.0f, ModulationStrip::connectorRadius + 1.0f));
+        const auto under = getLocalPoint (strip.getComponent(), strip->getLowerEnd (src).value_or (*conn));
         for (auto& k : knobs)
         {
             auto* c = k.component.getComponent();
@@ -256,8 +264,11 @@ void ModulationTrails::update (double dt)
 
             auto& g = glowFor (src);
             g.live = true;
-            g.links.push_back ({ from, getLocalPoint (c, k.knob != nullptr ? k.knob->getModulationAnchor() : k.zones->getModulationZoneAnchor (k.zone)),
-                                 getLocalArea (c, k.knob != nullptr ? k.knob->getDialBounds() : k.zones->getModulationZoneBounds (k.zone)), true });
+            const auto dial = getLocalArea (c, k.knob != nullptr ? k.knob->getDialBounds() : k.zones->getModulationZoneBounds (k.zone));
+            if (dial.getY() > under.y)
+                g.links.push_back ({ under, { dial.getCentreX(), dial.getY() }, dial, true });
+            else
+                g.links.push_back ({ from, getLocalPoint (c, k.knob != nullptr ? k.knob->getModulationAnchor() : k.zones->getModulationZoneAnchor (k.zone)), dial, false });
         }
     }
 
@@ -314,13 +325,17 @@ void ModulationTrails::updateDrag()
 
     if (src >= 0 && conn.has_value())
     {
-        const auto from = getLocalPoint (strip.getComponent(), *conn - juce::Point<float> (0.0f, ModulationStrip::connectorRadius));
+        const auto top = getLocalPoint (strip.getComponent(), *conn - juce::Point<float> (0.0f, ModulationStrip::connectorRadius));
+        const auto under = getLocalPoint (strip.getComponent(), strip->getLowerEnd (src).value_or (*conn));
         const auto to = getMouseXYRelative().toFloat();
-        const float dy = juce::jmax (36.0f, from.y - to.y);
+        // with the pointer on its way down past the tile the trail's start slides along, to leave the source below
+        const float down = juce::jlimit (0.0f, 1.0f, (to.y - top.y) / juce::jmax (1.0f, under.y - top.y));
+        const auto from = top + (under - top) * down;
+        const float bend = 0.5f * juce::jmap (down, juce::jmax (36.0f, from.y - to.y), -juce::jmax (8.0f, to.y - from.y));
 
         juce::Path p;
         p.startNewSubPath (from);
-        p.cubicTo (from.x, from.y - dy * 0.5f, to.x, to.y + dy * 0.5f, to.x, to.y);
+        p.cubicTo (from.x, from.y - bend, to.x, to.y + bend, to.x, to.y);
 
         const auto area = p.getBounds().expanded (24.0f);
         repaint ((dragArea.isEmpty() ? area : dragArea.getUnion (area)).getSmallestIntegerContainer());

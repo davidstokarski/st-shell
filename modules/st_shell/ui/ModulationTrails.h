@@ -3,7 +3,8 @@
 namespace st
 {
 
-/** Glowing light trails from each ModulationStrip connector up to the knobs it modulates.
+/** Glowing light trails from each ModulationStrip connector up to the knobs it modulates, and from a source's lower end down
+    to what lies below the strip (the numbers of a footer).
 
     A transparent, mouse-transparent overlay that adds itself to `root` and always covers it
     (create it after the rest of the UI so it sits on top, or call toFront (false) later;
@@ -35,7 +36,7 @@ private:
     {
         juce::Point<float> from, to;          // connector top -> knob anchor (overlay coordinates)
         juce::Rectangle<float> dial;          // knob dial (overlay coordinates)
-        bool enabled = true;
+        bool below = false;                   // under the strip: from the source's lower end down to the control's top
     };
 
     struct Glow

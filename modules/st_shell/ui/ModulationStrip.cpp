@@ -968,6 +968,13 @@ std::optional<juce::Point<float>> ModulationStrip::getConnectorPosition (int fla
     return std::nullopt;
 }
 
+std::optional<juce::Point<float>> ModulationStrip::getLowerEnd (int flat) const
+{
+    if (auto* c = findColumn (flat))
+        return c->getNameArea().getRelativePoint (0.5f, 1.0f) + c->getPosition().toFloat();
+    return std::nullopt;
+}
+
 void ModulationStrip::selectSource (int flat)
 {
     if (flat == selected) return;
