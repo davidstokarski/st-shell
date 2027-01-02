@@ -8,6 +8,7 @@ class ToggleChip : public ParameterControl
 {
 public:
     ToggleChip (juce::RangedAudioParameter&, juce::UndoManager*, const juce::String& text, juce::Colour onColour = {});
+    ~ToggleChip() override;
 
     void setText (const juce::String& t) { text = t; repaint(); }
     void setIcon (std::optional<icons::Icon> i) { icon = i; repaint(); }

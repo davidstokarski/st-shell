@@ -50,7 +50,7 @@ public:
     void start (const Learned& from) noexcept
     {
         for (auto& f : filters) f = {};
-        sums[0] = sums[1] = lastPower = 0.0;
+        sums[0] = sums[1] = lastPower = drift = furthest = tooLoud = 0.0;
         inBlock = 0;
         seconds = std::clamp ((double) from.seconds, 0.0, memory);
         recent = powerOf (from.levelDb);
@@ -93,7 +93,11 @@ public:
         if (seconds <= 0.0) return;
         processed *= std::pow (10.0, 0.1 * (double) db);
         gainDb = std::clamp (gainDb - db, leastDb, mostDb);
-        const double share = std::exp (-0.7 * std::abs ((double) db)) * (1.0 - std::clamp ((double) doubt, 0.0, 1.0));
+        // (a control that swings to and fro takes away what its whole swing does, not every step of it)
+        drift += db;
+        const double further = std::max (0.0, std::abs (drift) - furthest);
+        furthest += further;
+        const double share = std::exp (-0.7 * further) * (1.0 - std::clamp ((double) doubt, 0.0, 1.0));
         const double now = std::max (seconds * share, std::min (seconds, 0.5)), scale = now / seconds;
         seconds = now;
         reference *= scale;
@@ -119,6 +123,8 @@ private:
     int blockLength = 4800, inBlock = 0;
     double reference = 0.0, processed = 0.0, seconds = 0.0;     // energies over what counts, and how long that is
     double recent = 0.0;                                         // mean square of the last three seconds
+    double tooLoud = 0.0;                                        // seconds
+    double drift = 0.0, furthest = 0.0;                          // dB that were expected, not measured, since what it goes by
     float gainDb = 0.0f;
 
     static double powerOf (float lufs) noexcept { return std::pow (10.0, 0.1 * ((double) lufs + 0.691)); }
@@ -157,16 +163,25 @@ private:
     void learn (double before, double after) noexcept
     {
         if (before <= floor() || ! std::isfinite (before + after)) return;
+        if (seconds > 0.0)
+        {
+            // a bang (a fault, feedback) is one moment like any other, however loud: what it needs, the music after it doesn't
+            const double level = reference / seconds;
+            if (const double most = 10.0 * level; before > most) { after *= most / before; before = most; }
+            // how long it has been more than 6 dB louder than it was, with the gain of something that is over
+            if (after * std::pow (10.0, 0.1 * (double) gainDb) <= 4.0 * before) tooLoud = 0.0;
+            else if (before > 0.001 * std::min (level, powerOf (-10.0f)))       tooLoud += blockSeconds;
+        }
         recent = seconds > 0.0 ? recent + (before - recent) * (blockSeconds / 3.0) : before;
         if (seconds > 0.0)
         {
             // it got quieter: what was loud fades, so that this part comes into its own after a few seconds. Far below, where it
             // is rather a pause with something in it, that takes long, and nothing is learned meanwhile
             const double level = reference / seconds;
-            const bool pause = recent < 0.016 * level;
-            if (recent < level)
+            const bool over = tooLoud > 2.0, pause = recent < 0.016 * level && ! over;
+            if (recent < level || over)
             {
-                const double fade = std::max (recent / level, std::pow (10.0, (pause ? -0.03 : -0.2) * blockSeconds));
+                const double fade = std::max (over ? 0.0 : recent / level, std::pow (10.0, (over ? -0.8 : pause ? -0.03 : -0.2) * blockSeconds));
                 reference *= fade;
                 processed *= fade;
             }
@@ -183,6 +198,8 @@ private:
         const double keep = std::exp (-blockSeconds / std::min (memory, 1.5 + 2.0 * seconds));
         reference = reference * keep + before * blockSeconds;
         processed = processed * keep + after * blockSeconds;
+        drift *= keep;
+        furthest *= keep;
         seconds = seconds * keep + blockSeconds;
         const auto heard = (float) std::clamp (10.0 * std::log10 (reference / std::max (processed, 1.0e-15)), (double) leastDb, (double) mostDb);
         // (the more it goes by, the calmer)
@@ -191,29 +208,66 @@ private:
 };
 
 /** Where the level of a signal is while it is loud: middle and spread in dB, for working out what a curve would do to its loudness
-    before anything is heard (LoudnessMatch::expect). Audio thread. */
+    before anything is heard (LoudnessMatch::expect). And how much of that really happens: a slow attack lets through half of what a
+    curve would take from drums. Audio thread. */
 struct LevelSpread
 {
     float middle = -18.0f, variance = 25.0f, weight = 0.0f;
+    float reach = 0.0f;                                  // the share of the curve's gain (in dB) that is reached; 0 = nobody knows yet
+    float gained = 1.0f, gainedWeight = 0.0f;            // mean square of the gain that was really there
 
-    /** `power`: how much this moment counts; `keep`: what stays of everything before. */
+    /** `power`: how much this moment counts; `keep`: what stays of everything before. (What is far over full scale is a fault and
+        counts no more than the loudest music: otherwise nothing after it would count any more.) */
     void add (float levelDb, float power, float keep) noexcept
     {
         if (! (power > 0.0f)) return;
+        power = std::min (power, mostPower);
+        levelDb = std::min (levelDb, 12.0f);
         if (weight <= 0.0f) { middle = levelDb; variance = 9.0f; }
         weight = weight * keep + power;
         const float share = power / weight, d = levelDb - middle;
         middle += share * d;
         variance += share * (d * (levelDb - middle) - variance);
     }
+    /** The same with the gain of that moment. */
+    void add (float levelDb, float power, float keep, float gainDb) noexcept
+    {
+        if (! (power > 0.0f)) return;
+        add (levelDb, power, keep);
+        power = std::min (power, mostPower);
+        gainedWeight = gainedWeight * keep + power;
+        gained += power / gainedWeight * (dbToGain (2.0f * gainDb) - gained);
+    }
+
+    /** What `reach` is likely to be, for a compressor that hasn't done anything yet (between drums and a dense mix). */
+    static float reachFor (float attackMs) noexcept { return 1.0f / (1.0f + std::pow (std::max (0.0f, attackMs) / 50.0f, 0.6f)); }
+    /** What it is, where the curve asks for `askedDb`; `guess` as long as the curve has asked for nothing. */
+    float reachAt (float askedDb, float guess) const noexcept
+    {
+        const float known = reach > 0.0f ? reach : guess;
+        if (gainedWeight <= 0.0f) return known;
+        return std::clamp ((powerToDb (gained) * askedDb + known) / (askedDb * askedDb + 1.0f), 0.05f, 1.2f);
+    }
+    /** A control has moved: the levels are `shiftDb` higher, and the gain is going to be `gainDb`. `trust`: what the measurement of
+        it still counts, 0..1. */
+    void move (float shiftDb, float newReach, float gainDb, float trust) noexcept
+    {
+        middle += shiftDb;
+        reach = newReach;
+        gained = dbToGain (2.0f * gainDb);
+        gainedWeight *= trust;
+    }
 
     /** The change of loudness (dB) by a gain in dB that depends on the level. */
     template <typename Gain>
     float through (Gain&& gainDb) const noexcept
     {
-        const float reach = 1.7320508f * std::sqrt (std::max (0.0f, variance));
-        return powerToDb ((dbToGain (2.0f * gainDb (middle - reach)) + 4.0f * dbToGain (2.0f * gainDb (middle)) + dbToGain (2.0f * gainDb (middle + reach))) / 6.0f);
+        const float away = 1.7320508f * std::sqrt (std::max (0.0f, variance));
+        return powerToDb ((dbToGain (2.0f * gainDb (middle - away)) + 4.0f * dbToGain (2.0f * gainDb (middle)) + dbToGain (2.0f * gainDb (middle + away))) / 6.0f);
     }
+
+private:
+    static constexpr float mostPower = 4.0f;
 };
 
 } // namespace st::dsp

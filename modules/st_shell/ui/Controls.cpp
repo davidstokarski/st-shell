@@ -12,6 +12,14 @@ ToggleChip::ToggleChip (juce::RangedAudioParameter& p, juce::UndoManager* um, co
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
 }
 
+/** Gone while it is held (the window closes): nobody lets go of it any more, so it is as it was. */
+ToggleChip::~ToggleChip()
+{
+    if (! gestureActive) return;
+    setNormalisedDuringEdit (wasOn != inverted ? 1.0f : 0.0f);
+    endEdit();
+}
+
 void ToggleChip::paint (juce::Graphics& g)
 {
     const auto& t = Theme::get();
