@@ -75,6 +75,14 @@ public:
         }
     }
 
+    /** Like processChannel(), but only what goes in: keeps the line up to date while nobody needs what comes out. */
+    void feedChannel (int channel, const float* samples, int numSamples) noexcept
+    {
+        float* line = data.data() + (size_t) channel * (size_t) size;
+        const int skip = std::max (0, numSamples - size);
+        write (line, (writePos + skip) & mask, samples + skip, numSamples - skip);
+    }
+
     void advance (int numSamples) noexcept { writePos = (writePos + numSamples) & mask; }
 
 private:
