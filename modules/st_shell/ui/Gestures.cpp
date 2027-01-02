@@ -100,7 +100,8 @@ float ValueDrag::move (const juce::MouseEvent& e)
         by -= e.eventComponent->getLocalPoint (nullptr, origin);
         origin = now;
     }
-    step = (axis == Axis::vertical ? by.x * feel::sideways - by.y : by.x) * (e.mods.isShiftDown() ? feel::fine : 1.0f) / pixels;
+    const float way = axis == Axis::vertical ? by.x * feel::sideways - by.y : axis == Axis::horizontal ? by.x : by.x - by.y;
+    step = way * (e.mods.isShiftDown() ? feel::fine : 1.0f) / pixels;
     return position = juce::jlimit (0.0f, 1.0f, position + step);
 }
 
@@ -114,7 +115,7 @@ void ValueDrag::end (const juce::MouseEvent& e)
 bool WheelTurn::begins (const void* what)
 {
     const double now = juce::Time::getMillisecondCounterHiRes();
-    const bool same = current == this && subject == what && now - lastTime < 600.0;
+    const bool same = current == this && subject == what && now - lastTime < pauseMs;
     lastTime = now;
     current = this;
     subject = what;

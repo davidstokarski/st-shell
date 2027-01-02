@@ -57,7 +57,8 @@ private:
 class ValueDrag
 {
 public:
-    enum class Axis { vertical, horizontal };
+    /** either: to the right and up count alike, for a bar that lies on its side. */
+    enum class Axis { vertical, horizontal, either };
 
     /** `start` is where the value is (0..1), `pixels` the travel of the whole range (feel::pixelsFor). */
     void begin (juce::Component&, const juce::MouseEvent&, float start, float pixels, Axis = Axis::vertical, bool holdPointer = true);
@@ -96,11 +97,13 @@ private:
     juce::Point<float> last, total;
 };
 
-/** The wheel over a parameter. All events of one turn are one undo step, until 600 ms pass or another control is used. Keep one
+/** The wheel over a parameter. All events of one turn are one undo step, until `pauseMs` pass or another control is used. Keep one
     per component. */
 class WheelTurn
 {
 public:
+    static constexpr int pauseMs = 600;
+
     /** Turns the parameter, as a gesture of its own for the host. Returns false if the event changed nothing. */
     bool turn (juce::RangedAudioParameter&, juce::UndoManager*, const juce::MouseEvent&, const juce::MouseWheelDetails&);
     /** The same by notches (feel::wheelSteps) the caller has worked out. */
