@@ -12,7 +12,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OWNER="${ST_GITHUB_OWNER:-davidstokarski}"
-PLUGINS="st-eq st-sat st-dc st-comp st-split st-sample st-master st-mb st-vox st-dn st-ag st-synth"
+PLUGINS="st-eq st-sat st-dc st-comp st-split st-sample st-master st-mb st-vox st-dn st-ag st-synth st-guitar st-bass st-trust"
 BRANCH=main; RELEASED=0
 while [[ $# -gt 0 ]]; do
     case "$1" in

@@ -20,7 +20,7 @@ jobs:
         run: |
           newest() { gh run list -R "$OWNER/$1" -w Linux -b "$2" -s success -L 1 --json databaseId --jq '.[0].databaseId // empty'; }
           mkdir plugins
-          for p in st-eq st-sat st-dc st-comp st-split st-sample st-master st-mb st-vox st-dn st-ag st-synth; do
+          for p in st-eq st-sat st-dc st-comp st-split st-sample st-master st-mb st-vox st-dn st-ag st-synth st-guitar st-bass st-trust; do
             id="$(newest $p "$BRANCH")"; [ -n "$id" ] || id="$(newest $p main)"
             [ -n "$id" ] || { echo "::error::$p has no passing Linux build"; exit 1; }
             echo "$p: run $id"
