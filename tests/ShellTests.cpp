@@ -2725,8 +2725,25 @@ void testFeel()
         const bool rests = wheel.goesOn (mouseEvent (root, { 31.0f, 10.0f })), leaves = wheel.goesOn (mouseEvent (root, { 40.0f, 10.0f })), near2 = wheel.goesOn (mouseEvent (root, { 41.0f, 10.0f }));
         check (rests && ! leaves && ! near2, "and is over once it has left, also for the mouse moves that follow");
         check (near (p.plain ("gain"), 0.5f) && p.steps() == 1, "it ends at the limits it is given (" + juce::String (p.plain ("gain")) + ")");
+        {
+            // a panel that slides under the resting pointer leaves the wheel to the handle; a little further away it has it back, and a click is its own
+            auto rests = [&] (juce::Component& c, juce::Point<int> inRoot) { return st::WheelTurn::restsAt (c, c.getLocalPoint (&root, inRoot)); };
+            const juce::ScopedValueSetter<juce::ModifierKeys> keys (juce::ModifierKeys::currentModifiers, juce::ModifierKeys());
+            check (rests (root, { 31, 10 }) && rests (knob, { 31, 10 }) && ! rests (root, { 37, 10 }), "where the pointer rests during a turn");
+            juce::ModifierKeys::currentModifiers = juce::ModifierKeys::leftButtonModifier;
+            check (! rests (root, { 31, 10 }), "not for a click");
+            juce::ModifierKeys::currentModifiers = {};
+            {
+                st::WheelTurn gone;
+                gone.goesOn (mouseEvent (root, { 60.0f, 10.0f }));
+                gone.turnBy (p.param ("gain"), &p.undoManager, -1.0f);
+                check (rests (root, { 60, 10 }) && ! rests (root, { 31, 10 }), "another handle has a place of its own");
+            }
+            check (! rests (root, { 60, 10 }), "which goes with its window");
+        }
         turn (knob, controls[0].at, up);
         check (! wheel.goesOn (mouseEvent (root, { 30.0f, 10.0f })), "another control in between ends it");
+        check (! st::WheelTurn::restsAt (root, { 30, 10 }), "a knob's turn keeps no place");
     }
     {
         // a list: one entry per notch, it stops at its ends, and the small moves of a trackpad add up

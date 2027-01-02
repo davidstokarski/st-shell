@@ -109,6 +109,8 @@ class WheelTurn
 public:
     static constexpr int pauseMs = 600;
 
+    ~WheelTurn() { if (current == this) current = nullptr; }
+
     /** Turns the parameter, as a gesture of its own for the host. Returns false if the event changed nothing. */
     bool turn (juce::RangedAudioParameter&, juce::UndoManager*, const juce::MouseEvent&, const juce::MouseWheelDetails&);
     /** The same by notches (feel::wheelSteps) the caller has worked out, and not past `limits` (plain values), if there are any. */
@@ -124,6 +126,9 @@ public:
     bool isResting (const juce::MouseEvent&) const noexcept;
     /** True from an event of the wheel until it has rested for pauseMs or something else is used. */
     bool isOn() const noexcept { return current == this && juce::Time::getMillisecondCounterHiRes() - lastTime < pauseMs; }
+    /** True where the pointer rests while a handle that asks goesOn() is turned. A panel that moves along with such a handle slides
+        under the pointer: its hitTest says no there, or it would take the wheel over. */
+    static bool restsAt (const juce::Component&, juce::Point<int>);
 
     /** For values that are not one parameter: true for the first event of a turn, when a new undo step has to begin. */
     bool begins (const void* what);
@@ -137,7 +142,9 @@ private:
     static inline const WheelTurn* current = nullptr;       // whose wheel is being turned (message thread)
     const void* subject = nullptr;
     double lastTime = 0.0;
-    juce::Point<float> place;                               // of the pointer
+    static constexpr float still = 4.0f;                    // pixels: nearer than this the pointer is still in its place
+    juce::Point<float> place, placeOnScreen;                // of the pointer
+    float stillOnScreen = 0.0f;
     float position = 0.0f, parts = 0.0f;
     bool left = false;                                      // the pointer has gone from there
 };
