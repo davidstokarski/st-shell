@@ -722,6 +722,7 @@ bool FrequencyScale::hitTest (int x, int y) { return drag != Zone::none || zoneA
 
 void FrequencyScale::mouseMove (const juce::MouseEvent& e)
 {
+    if (wheelTurn.isResting (e)) return;
     const auto z = e.eventComponent == this ? zoneAt (e.position) : Zone::none;
     if (z == hover) return;
     hover = z;
@@ -823,7 +824,8 @@ void FrequencyScale::mouseDoubleClick (const juce::MouseEvent& e)
 
 void FrequencyScale::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    const auto z = zoneAt (e.position);
+    if (! wheelTurn.goesOn (e)) wheelOver = zoneAt (e.position);
+    const auto z = wheelOver;
     if (z == Zone::none || drag != Zone::none) return;
     const float steps = feel::wheelSteps (e, w);
     if (juce::exactlyEqual (steps, 0.0f)) return;
@@ -834,7 +836,8 @@ void FrequencyScale::mouseWheelMove (const juce::MouseEvent& e, const juce::Mous
     // one scroll = one gesture (and one undo step), closed shortly after the last event
     const bool q2 = z != Zone::ruler;
     if (wheelZone == Zone::none || (wheelZone != Zone::ruler) != q2) { endWheel(); wheelZone = z; beginZone (z); readDirection(); }
-    wheelUntil = now + 0.4;
+    wheelUntil = now + 0.001 * WheelTurn::pauseMs;
+    wheelTurn.begins (this);
     const float up = flip * px;   // towards higher frequencies
     if (q2) setQ (qValue * std::exp (px * 0.012f));
     else if (notes && ! fineHeld && feel::isNotch (steps)) nudge ((up > 0.0f ? 1.0f : -1.0f) / 12.0f, px);   // a notch = a semitone

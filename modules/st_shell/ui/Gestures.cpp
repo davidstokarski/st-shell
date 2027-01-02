@@ -140,9 +140,14 @@ bool WheelTurn::begins (const void* what)
 
 bool WheelTurn::goesOn (const juce::MouseEvent& e)
 {
-    if (current == this && juce::Time::getMillisecondCounterHiRes() - lastTime < pauseMs && e.position.getDistanceFrom (place) < 4.0f) return true;
+    if (isResting (e)) return true;
     place = e.position;
     return false;
+}
+
+bool WheelTurn::isResting (const juce::MouseEvent& e) const noexcept
+{
+    return current == this && juce::Time::getMillisecondCounterHiRes() - lastTime < pauseMs && e.position.getDistanceFrom (place) < 4.0f;
 }
 
 int WheelTurn::entries (const void* what, float steps)

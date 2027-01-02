@@ -126,7 +126,7 @@ private:
     float flip = 1.0f;   // -1 = Direction::reversed, read when a drag or scroll starts
     void readDirection();
     double wheelUntil = 0.0;
-    Zone wheelZone = Zone::none;
+    Zone wheelZone = Zone::none, wheelOver = Zone::none;     // being turned; what the turn began on, also where a grip has moved away
     Zone zoneAt (juce::Point<float>) const;
     void nudge (float octaves, float pixels);
     void setQ (float newQ);

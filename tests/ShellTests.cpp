@@ -2797,6 +2797,41 @@ void testFeel()
         const float notch = octaves ([&] { turn (scale, at, up); }), after = octaves ([&] { turn (scale, at, { 0.0f, 0.3f, true, false, true }, 0, 5); });
         check (notch > 0.005f && notch < 0.2f && near (after, 0.0f, 1.0e-4f), "a notch turns it by " + juce::String (notch, 4) + " octaves, nothing after the fingers have left");
     }
+    {
+        // the wheel as it comes from the system, which reports the resting mouse after every event: a grip moves away from under it
+        Window window;
+        auto* scale = new st::FrequencyScale (p.param ("freq"), p.param ("q"), &p.undoManager);
+        window.addAndMakeVisible (scale);
+        scale->setBounds (0, 100, 700, 160);
+        scale->setArch (318.0f, 2119.0f, 350.0f, 20.0f, 1.0f);
+        auto turnAt = [&] (juce::Point<float> at, int notches)
+        {
+            const auto place = window.getLocalPoint (scale, at);
+            for (int i = 0; i < notches; ++i)
+            {
+                window.getPeer()->handleMouseWheel (juce::MouseInputSource::InputSourceType::mouse, place.translated ((float) (i % 3) - 1.0f, 0.0f), juce::Time::currentTimeMillis(), { 0.0f, 0.25f, false, false, false });
+                st::pumpMessages (0.003);
+                scale->advance (1.0 / 60.0);
+            }
+        };
+        for (int side : { -1, 1 })
+        {
+            p.set ("freq", 1000.0f);
+            p.set ("q", 1.0f);
+            p.settle();
+            scale->snapToTargets();
+            const auto grip = scale->getGripPosition (side);
+            turnAt (grip, 30);
+            const float q = p.plain ("q");
+            check (near (q, std::exp (30.0f * 6.0f * 0.012f), 0.05f) && near (p.plain ("freq"), 1000.0f) && scale->getGripPosition (side).getDistanceFrom (grip) > 30.0f, "30 notches over a grip are all its own: Q " + juce::String (q) + ", " + juce::String (p.plain ("freq")) + " Hz");
+            turnAt (grip, 30);
+            check (near (p.plain ("freq"), 1000.0f) && p.plain ("q") > 2.0f * q, "... and 30 more");
+            turnAt (scale->getMarkerPosition().translated (80.0f, 12.0f), 3);
+            check (p.plain ("freq") > 1020.0f, "the ruler takes it at once: " + juce::String (p.plain ("freq")) + " Hz");
+            for (int i = 0; i < 60; ++i) scale->advance (1.0 / 60.0);      // (the gesture ends)
+            check (p.steps() == 2, "a step for the grip and one for the ruler: " + juce::String (p.steps()));
+        }
+    }
 }
 
 /** The pointer: hidden while a control turns, and back where the drag began. */

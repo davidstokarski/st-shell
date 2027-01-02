@@ -115,6 +115,9 @@ public:
     /** True if this event belongs to the turn before it, with the pointer still in its place. A handle in a display moves away
         from under the pointer as it is turned: what is there is looked up only when this is false. Ask once per event. */
     bool goesOn (const juce::MouseEvent&);
+    /** For mouseMove, as often as you like: true while a turn goes on and the pointer rests where it began. JUCE reports the resting
+        mouse after every event of the wheel; what is pointed at is still the handle that has moved away. */
+    bool isResting (const juce::MouseEvent&) const noexcept;
 
     /** For values that are not one parameter: true for the first event of a turn, when a new undo step has to begin. */
     bool begins (const void* what);
