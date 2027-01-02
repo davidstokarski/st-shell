@@ -79,6 +79,8 @@ protected:
                              std::function<void (juce::PopupMenu&)> extend, std::function<void()> reset);
 
     virtual void valueChanged() { repaint(); }
+    /** Just before the control writes a value of its own: a drag that moves, something typed, a reset. Not for a press that changes nothing. */
+    virtual void aboutToSet() {}
     /** Writes the edit that just ended into the undo history and names the step after the parameter and its new value. */
     void nameUndoStep();
     void nameUndoStep (juce::RangedAudioParameter&);

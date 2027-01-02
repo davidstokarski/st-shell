@@ -152,6 +152,10 @@ public:
     void itemDragExit (const SourceDetails&) override { dropHover = false; repaint(); }
     void itemDropped (const SourceDetails&) override;
 
+protected:
+    /** What it shows: the parameter's value, unless another one has its place for now. */
+    virtual juce::String getValueText() const { return param.getCurrentValueAsText(); }
+
 private:
     juce::String caption;
     juce::Colour accent;

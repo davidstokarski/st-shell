@@ -418,7 +418,7 @@ void NumberBox::paint (juce::Graphics& g)
     if (flat)
     {
         g.setFont (flatCaptionFont());
-        const auto value = param.getCurrentValueAsText();
+        const auto value = getValueText();
         const float wc = caption.isNotEmpty() ? fonts::stringWidth (g.getCurrentFont(), caption + " ") + (t.isSilk() ? 3.0f : 0.0f) : 0.0f;
         const float wv = fonts::stringWidth (flatValueFont(), value) + (t.isSilk() ? 1.0f : 0.0f);
         auto area = r.withSizeKeepingCentre (wc + wv, r.getHeight());
@@ -442,7 +442,7 @@ void NumberBox::paint (juce::Graphics& g)
     }
     g.setColour (t.text);
     g.setFont (fonts::semibold (juce::jmin (12.5f, r.getHeight() * 0.52f)));
-    g.drawText (param.getCurrentValueAsText(), content, caption.isNotEmpty() ? juce::Justification::centredRight : juce::Justification::centred, false);
+    g.drawText (getValueText(), content, caption.isNotEmpty() ? juce::Justification::centredRight : juce::Justification::centred, false);
 }
 
 void NumberBox::mouseDown (const juce::MouseEvent& e)
@@ -512,7 +512,7 @@ void NumberBox::showTextEntry()
     if (flat && caption.isNotEmpty())   // the caption stays, the field takes the value's place
     {
         const float wc = fonts::stringWidth (flatCaptionFont(), caption + " ") + 3.0f;
-        const float wv = fonts::stringWidth (flatValueFont(), param.getCurrentValueAsText()) + 1.0f;
+        const float wv = fonts::stringWidth (flatValueFont(), getValueText()) + 1.0f;
         const int left = juce::roundToInt (((float) getWidth() - wc - wv) * 0.5f + wc) - 4;
         area = area.withLeft (juce::jlimit (0, juce::jmax (0, getWidth() - 48), left));
     }
