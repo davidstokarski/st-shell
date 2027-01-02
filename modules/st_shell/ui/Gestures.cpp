@@ -140,9 +140,18 @@ bool WheelTurn::begins (const void* what)
 
 bool WheelTurn::goesOn (const juce::MouseEvent& e)
 {
-    if (current == this && juce::Time::getMillisecondCounterHiRes() - lastTime < pauseMs && e.position.getDistanceFrom (place) < 4.0f) return true;
+    if (current == this && juce::Time::getMillisecondCounterHiRes() - lastTime < pauseMs && e.position.getDistanceFrom (place) < still) return true;
     place = e.position;
+    placeOnScreen = e.eventComponent->localPointToGlobal (e.position);
+    stillOnScreen = placeOnScreen.getDistanceFrom (e.eventComponent->localPointToGlobal (e.position.translated (still, 0.0f)));    // (the window has a size of its own)
     return false;
+}
+
+bool WheelTurn::restsAt (const juce::Component& c, juce::Point<int> p)
+{
+    return current != nullptr && juce::Time::getMillisecondCounterHiRes() - current->lastTime < pauseMs
+        && ! juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown()        // (a click goes to what is seen there)
+        && c.localPointToGlobal (p.toFloat()).getDistanceFrom (current->placeOnScreen) < current->stillOnScreen;
 }
 
 int WheelTurn::entries (const void* what, float steps)
