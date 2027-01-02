@@ -2,7 +2,7 @@
 
 // The family's gestures, checked on a real editor: double-click types a value, Cmd-click (Ctrl on Windows) resets.
 //   st::testing::checkGestures (*editor, [] (bool ok, const juce::String& what) { check (ok, what); });
-#include <st_shell/st_shell.h>
+#include "st_test_app.h"
 
 namespace st::testing
 {
@@ -27,6 +27,21 @@ inline void doubleClick (juce::Component& c, juce::Point<float> p)
     c.mouseDown (e);
     c.mouseUp (e);
     c.mouseDoubleClick (e);
+}
+
+/** Notches of the wheel as they come from the system: through the window, which has to be on the desktop, and with the resting mouse
+    reported again after each, a pixel off. `frame` runs in between. The real pointer stays where it is. */
+inline void turnWheel (juce::Component& window, juce::Component& c, juce::Point<float> p, int notches, int mods, const std::function<void()>& frame)
+{
+    const juce::ScopedValueSetter<juce::ModifierKeys> keys (juce::ModifierKeys::currentModifiers, juce::ModifierKeys (mods));
+    const auto place = window.getLocalPoint (&c, p);
+    for (int i = 0; i < notches; ++i)
+    {
+        window.getPeer()->handleMouseWheel (juce::MouseInputSource::InputSourceType::mouse, place.translated ((float) (i % 3) - 1.0f, 0.0f),
+                                            juce::Time::currentTimeMillis(), { 0.0f, 0.25f, false, false, false });
+        pumpMessages (0.005);
+        frame();
+    }
 }
 
 /** The open text field of a control, or nullptr. */
@@ -65,16 +80,45 @@ inline void checkGesturesAt (juce::Component& c, juce::Point<float> p, juce::Ran
     prm.setValueNotifyingHost (before);
 }
 
-/** Every knob, number box, fader and frequency scale below `root`. Returns how many it tried. */
+/** A field that is opened and left as it is, and one that is emptied, change nothing. The value is one its text rounds. */
+inline void checkUntouchedField (juce::Component& c, juce::Point<float> p, juce::RangedAudioParameter& prm, const std::function<void (bool, const juce::String&)>& report)
+{
+    const float before = prm.getValue();
+    for (const bool emptied : { false, true })
+    {
+        prm.setValueNotifyingHost (prm.convertTo0to1 (prm.convertFrom0to1 (0.33337f)));
+        const float exact = prm.getValue();
+        doubleClick (c, p);
+        auto* field = openField (c);
+        report (field != nullptr, prm.getName (64) + ": a text field");
+        if (field == nullptr) break;
+        if (emptied) field->setText ({}, false);
+        if (field->onReturnKey) field->onReturnKey();
+        report (juce::exactlyEqual (prm.getValue(), exact), prm.getName (64) + (emptied ? ": an emptied" : ": an untouched") + " field changes nothing");
+    }
+    prm.setValueNotifyingHost (before);
+}
+
+/** Every knob, number box, fader and frequency scale below `root`, with the place that takes the mouse. Returns how many there are. */
+inline int forEachValue (juce::Component& root, const std::function<void (juce::Component&, juce::Point<float>, juce::RangedAudioParameter&)>& visit)
+{
+    const auto middle = root.getLocalBounds().toFloat().getCentre();
+    if (auto* k = dynamic_cast<Knob*> (&root))                { visit (*k, k->getDialBounds().getCentre(), k->getParameter()); return 1; }
+    if (auto* box = dynamic_cast<NumberBox*> (&root))         { visit (*box, middle, box->getParameter()); return 1; }
+    if (auto* f = dynamic_cast<Fader*> (&root))               { visit (*f, middle, f->getParameter()); return 1; }
+    if (auto* scale = dynamic_cast<FrequencyScale*> (&root))  { visit (*scale, middle, scale->getParameter()); return 1; }
+    int n = 0;
+    for (auto* child : juce::Array<juce::Component*> (root.getChildren())) n += forEachValue (*child, visit);
+    return n;
+}
+
 inline int checkGestures (juce::Component& root, const std::function<void (bool, const juce::String&)>& report)
 {
-    int n = 0;
-    if (auto* k = dynamic_cast<Knob*> (&root))             { checkGesturesAt (*k, k->getDialBounds().getCentre(), k->getParameter(), report); ++n; }
-    else if (auto* box = dynamic_cast<NumberBox*> (&root)) { checkGesturesAt (*box, box->getLocalBounds().toFloat().getCentre(), box->getParameter(), report); ++n; }
-    else if (auto* f = dynamic_cast<Fader*> (&root))       { checkGesturesAt (*f, f->getLocalBounds().toFloat().getCentre(), f->getParameter(), report); ++n; }
-    else if (auto* s = dynamic_cast<FrequencyScale*> (&root)) { checkGesturesAt (*s, s->getLocalBounds().toFloat().getCentre(), s->getParameter(), report); ++n; }
-    else
-        for (auto* child : juce::Array<juce::Component*> (root.getChildren())) n += checkGestures (*child, report);
-    return n;
+    return forEachValue (root, [&] (juce::Component& c, juce::Point<float> p, juce::RangedAudioParameter& prm) { checkGesturesAt (c, p, prm, report); });
+}
+
+inline int checkUntouchedFields (juce::Component& root, const std::function<void (bool, const juce::String&)>& report)
+{
+    return forEachValue (root, [&] (juce::Component& c, juce::Point<float> p, juce::RangedAudioParameter& prm) { checkUntouchedField (c, p, prm, report); });
 }
 } // namespace st::testing
