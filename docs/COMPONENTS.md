@@ -81,7 +81,7 @@ in every frame.
 
 `knobDisc`, `pillHandle`, `greyButton`, `connectorDot`, `lightTrail`, `fadedLine`, `tray`, `glass`, `panel`, `well`,
 `softShadow`, `glowStroke`, `caption`; silk style: `liftedTab`, `menuArrow`, `silkCap`, `smokedPanel`. Icons: `st::icons::draw (g, Icon::..., area, colour)` — includes `pencil`,
-`headphones`, `scissors`, `stereoLink`, `bars`, `chevronsRight`, `chevronsLeft`, `sidechain`, `lock`, `unlock`, `piano`, `dynamics`, `split`, `sliders`, `rows`. Theme token `curve`: the main response curve of
+`headphones`, `scissors`, `stereoLink`, `bars`, `chevronsRight`, `chevronsLeft`, `sidechain`, `lock`, `unlock`, `piano`, `dynamics`, `split`, `sliders`, `rows`, `drive`. Theme token `curve`: the main response curve of
 filter / EQ displays.
 
 `fillPathWithImage (g, path, image, placed)`: an image inside an outline, without the price `Graphics::fillPath` with an image fill
