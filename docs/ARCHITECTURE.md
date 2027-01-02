@@ -91,7 +91,11 @@ compiled, so **register new files in the aggregator** or they won't build. On Ap
   - What a plug-in writes into the state by itself, at a time of its own (ST Split: the settings of the plug-ins inside it), goes
     through `ProcessorBase::changeQuietly (apvts, change)`. Else a project counts as changed right after it was opened, or saved.
 - Values reach the state, and with it the undo history, a moment after the parameters. `undoManager.takeValues()` (or
-  `apvts.copyState()`) writes them now, on the message thread; the controls do it at both ends of a gesture.
+  `apvts.copyState()`) writes them now, on the message thread; the controls do it at both ends of a gesture, and
+  `undoManager.beginNewTransaction()` before it begins a step (a plain `juce::UndoManager*` doesn't). What is only listened to
+  while a switch is held is no step: `StateUndoManager::writePastOf (undo, parameter)`, as `ToggleChip::setPressAndHold` does.
+- A window can close, and a control go, with the mouse button down. Shell controls end their gesture then; a display with drags of its
+  own calls `endChangeGesture()` from its destructor, too, and switches off what was only on while held.
 
 ## Editor pattern (`st::EditorBase`)
 

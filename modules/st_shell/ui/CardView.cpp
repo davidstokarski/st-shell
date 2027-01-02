@@ -6,7 +6,11 @@ CardView::CardView (ProcessorBase& p) : base (p)
     startTimerHz (30);     // (no size yet: laying out asks the subclass, which isn't there before its own constructor)
 }
 
-CardView::~CardView() { stopTimer(); }
+CardView::~CardView()
+{
+    stopTimer();
+    endDrag();
+}
 
 int CardView::widthFor (int height, float weight, int numKnobs)
 {
@@ -268,10 +272,15 @@ void CardView::mouseDrag (const juce::MouseEvent& e)
 
 void CardView::mouseUp (const juce::MouseEvent&)
 {
-    if (dragged < 0) return;
-    for (auto* p : { drag.x, drag.y }) if (p != nullptr) p->endChangeGesture();
-    dragged = -1;
+    endDrag();
     repaint();
+}
+
+void CardView::endDrag()
+{
+    if (std::exchange (dragged, -1) < 0) return;
+    for (auto* p : { drag.x, drag.y }) if (p != nullptr) p->endChangeGesture();
+    StateUndoManager::takeValuesOf (&base.undoManager);
 }
 
 //==============================================================================

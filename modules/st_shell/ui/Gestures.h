@@ -41,6 +41,8 @@ namespace feel
 class HeldPointer
 {
 public:
+    HeldPointer() = default;
+    ~HeldPointer();             // (a control can go in the middle of a drag, with its window or alone)
     void begin (juce::Component&, const juce::MouseEvent&);
     void end (const juce::MouseEvent&);
 
@@ -49,7 +51,8 @@ public:
 
 private:
     juce::Component::SafePointer<juce::Component> owner;    // set while held
-    juce::Point<float> home;                                // in the owner
+    juce::Point<float> home, homeOnScreen;                  // in the owner, and where that was at the press
+    JUCE_DECLARE_NON_COPYABLE (HeldPointer)
 };
 
 /** A drag that turns a value: slow, even, Shift at any moment for fine moves, and the pointer comes back. It keeps the exact
@@ -106,8 +109,12 @@ public:
 
     /** Turns the parameter, as a gesture of its own for the host. Returns false if the event changed nothing. */
     bool turn (juce::RangedAudioParameter&, juce::UndoManager*, const juce::MouseEvent&, const juce::MouseWheelDetails&);
-    /** The same by notches (feel::wheelSteps) the caller has worked out. */
-    bool turnBy (juce::RangedAudioParameter&, juce::UndoManager*, float steps);
+    /** The same by notches (feel::wheelSteps) the caller has worked out, and not past `limits` (plain values), if there are any. */
+    bool turnBy (juce::RangedAudioParameter&, juce::UndoManager*, float steps, std::optional<juce::Range<float>> limits = {});
+
+    /** True if this event belongs to the turn before it, with the pointer still in its place. A handle in a display moves away
+        from under the pointer as it is turned: what is there is looked up only when this is false. Ask once per event. */
+    bool goesOn (const juce::MouseEvent&);
 
     /** For values that are not one parameter: true for the first event of a turn, when a new undo step has to begin. */
     bool begins (const void* what);
@@ -121,6 +128,7 @@ private:
     static inline const WheelTurn* current = nullptr;       // whose wheel is being turned (message thread)
     const void* subject = nullptr;
     double lastTime = 0.0;
+    juce::Point<float> place;                               // of the pointer
     float position = 0.0f, parts = 0.0f;
 };
 

@@ -65,6 +65,7 @@ void HeldPointer::begin (juce::Component& c, const juce::MouseEvent& e)
     if (c.getPeer() == nullptr) return;
     owner = &c;
     home = c.getLocalPoint (e.eventComponent, e.mouseDownPosition);
+    homeOnScreen = c.localPointToGlobal (home);
     e.source.enableUnboundedMouseMovement (true, false);
 }
 
@@ -75,6 +76,15 @@ void HeldPointer::end (const juce::MouseEvent& e)
     if (c == nullptr || ! source.isUnboundedMouseMovementEnabled()) return;     // (it never is for the made-up events of a test)
     source.enableUnboundedMouseMovement (false, true);                          // first: it may move the pointer itself
     if (source.hasMovedSignificantlySincePressed() || e.getDistanceFromDragStart() > 0) put (source, c->localPointToGlobal (home));
+}
+
+HeldPointer::~HeldPointer()
+{
+    if (owner == nullptr) return;
+    auto source = juce::Desktop::getInstance().getMainMouseSource();
+    if (! source.isUnboundedMouseMovementEnabled()) return;
+    source.enableUnboundedMouseMovement (false, true);
+    if (source.hasMovedSignificantlySincePressed()) put (source, homeOnScreen);
 }
 
 //==============================================================================
@@ -123,6 +133,13 @@ bool WheelTurn::begins (const void* what)
     return ! same;
 }
 
+bool WheelTurn::goesOn (const juce::MouseEvent& e)
+{
+    if (current == this && juce::Time::getMillisecondCounterHiRes() - lastTime < pauseMs && e.position.getDistanceFrom (place) < 4.0f) return true;
+    place = e.position;
+    return false;
+}
+
 int WheelTurn::entries (const void* what, float steps)
 {
     begins (what);
@@ -138,7 +155,7 @@ bool WheelTurn::turn (juce::RangedAudioParameter& p, juce::UndoManager* undo, co
     return turnBy (p, undo, feel::wheelSteps (e, w));
 }
 
-bool WheelTurn::turnBy (juce::RangedAudioParameter& p, juce::UndoManager* undo, float steps)
+bool WheelTurn::turnBy (juce::RangedAudioParameter& p, juce::UndoManager* undo, float steps, std::optional<juce::Range<float>> limits)
 {
     if (juce::exactlyEqual (steps, 0.0f)) return false;
     ValueEntry::closeAny();
@@ -151,6 +168,7 @@ bool WheelTurn::turnBy (juce::RangedAudioParameter& p, juce::UndoManager* undo, 
         if (undo != nullptr) undo->beginNewTransaction();       // also when this first event is too small to change anything
     }
     position = feel::wheelTarget (p, position, steps);
+    if (limits) position = juce::jlimit (p.convertTo0to1 (limits->getStart()), p.convertTo0to1 (limits->getEnd()), position);
     const float n = rounded (position);
     if (juce::approximatelyEqual (n, p.getValue())) return false;
     p.beginChangeGesture();
