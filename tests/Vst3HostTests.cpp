@@ -460,6 +460,8 @@ int main (int argc, char** argv)
     // GitHub's Windows 11 on Arm desktop sits behind Windows' first-run screen: real clicks can't reach a window there.
     const bool allowCovered = args.contains ("--allow-covered");
     args.removeString ("--allow-covered");
+    for (auto& a : args)
+        if (a.startsWith ("--")) { std::cout << "no option " << a << "\n"; args.clear(); break; }
     if (args.isEmpty()) { std::cout << "usage: StVst3HostTests [--snapshots <dir>] [--allow-covered] <plug-in.vst3> ...\n"; return 1; }
 
     juce::VST3PluginFormat format;

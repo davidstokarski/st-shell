@@ -3305,6 +3305,9 @@ int main (int argc, char** argv)
         const std::pair<const char*, void (*)()> parts[] = { { "header", testHeader }, { "save", testSaving }, { "arrival", testArrival }, { "restore", testRestoring }, { "wait", testWaiting }, { "older", testPreparing }, { "learned", testLearned }, { "told", testTold }, { "undo", testUndo }, { "keys", testKeys }, { "prompt", testPrompt },
                                                             { "typed", testTyped }, { "presets", testPresets }, { "eased", testEased }, { "multiview", testMultiView }, { "feel", testFeel }, { "pointer", testPointer }, { "lower", testLowerRange }, { "blur", testBlur }, { "clock", testClock },
                                                             { "glass", testGlass }, { "imageinpath", testImageInPath }, { "still", testStillPicture }, { "limit", testPictureLimit }, { "freesize", testFreeSize } };
+        juce::StringArray there;
+        for (const auto& part : parts) there.add (part.first);
+        if (! st::partsExist (only, there)) std::_Exit (2);
         for (const auto& [name, test] : parts)
             if (only.isEmpty() || only.contains (name)) test();
     }
