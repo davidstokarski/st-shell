@@ -2762,6 +2762,8 @@ void testFeel()
         p.settle();
         const bool first = notch ({ 10.0f, 10.0f }), second = notch ({ 11.0f, 10.0f }), moved = notch ({ 30.0f, 10.0f }), after = notch ({ 30.0f, 10.0f });
         check (! first && second && ! moved && after, "a turn goes on while the pointer stays");
+        const bool rests = wheel.goesOn (mouseEvent (root, { 31.0f, 10.0f })), leaves = wheel.goesOn (mouseEvent (root, { 40.0f, 10.0f })), near2 = wheel.goesOn (mouseEvent (root, { 41.0f, 10.0f }));
+        check (rests && ! leaves && ! near2, "and is over once it has left, also for the mouse moves that follow");
         check (near (p.plain ("gain"), 0.5f) && p.steps() == 1, "it ends at the limits it is given (" + juce::String (p.plain ("gain")) + ")");
         turn (knob, controls[0].at, up);
         check (! wheel.goesOn (mouseEvent (root, { 30.0f, 10.0f })), "another control in between ends it");

@@ -113,8 +113,12 @@ public:
     bool turnBy (juce::RangedAudioParameter&, juce::UndoManager*, float steps, std::optional<juce::Range<float>> limits = {});
 
     /** True if this event belongs to the turn before it, with the pointer still in its place. A handle in a display moves away
-        from under the pointer as it is turned: what is there is looked up only when this is false. Ask once per event. */
+        from under the pointer as it is turned: what is there is looked up only when this is false. Ask once per event, and
+        keep what was found. Ask in mouseMove too: the resting mouse is reported again after every event of the wheel. Once the
+        pointer has left its place it stays false, until something is turned again. */
     bool goesOn (const juce::MouseEvent&);
+    /** True from an event of the wheel until it has rested for pauseMs or something else is used. */
+    bool isOn() const noexcept { return current == this && juce::Time::getMillisecondCounterHiRes() - lastTime < pauseMs; }
 
     /** For values that are not one parameter: true for the first event of a turn, when a new undo step has to begin. */
     bool begins (const void* what);
@@ -130,6 +134,7 @@ private:
     double lastTime = 0.0;
     juce::Point<float> place;                               // of the pointer
     float position = 0.0f, parts = 0.0f;
+    bool left = false;                                      // the pointer has gone from there
 };
 
 } // namespace st
