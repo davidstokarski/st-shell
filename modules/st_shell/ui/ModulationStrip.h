@@ -81,6 +81,8 @@ public:
     /** Centre of a shown source's connector dot in strip coordinates (nullopt if not shown). */
     std::optional<juce::Point<float>> getConnectorPosition (int flatIndex) const;
     static constexpr float connectorRadius = 7.5f;
+    /** The middle of a shown source's lower end, below its name: where trails to what lies below the strip begin. */
+    std::optional<juce::Point<float>> getLowerEnd (int flatIndex) const;
 
     /** Highlighted source (-1 = none). Set by tile clicks and by drops onto knobs (ModulationBinder). */
     void selectSource (int flatIndex);

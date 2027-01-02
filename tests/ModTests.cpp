@@ -824,6 +824,152 @@ void testStrip()
     }
 }
 
+/** A number box takes modulation like a knob, also below the strip (a footer), and a switch to listen with. */
+void testNumberBoxModulation()
+{
+    using namespace st::testing;
+    std::printf ("Number box: modulation; a switch that listens while held\n");
+    Config cfg;
+    StripProcessor proc (cfg);
+    ModMatrix m (proc.apvts, cfg);
+    m.addTarget ("mix");
+    m.addTarget ("level");
+    m.prepare (kSr, 512);
+    const int mac1 = m.getSourceIndex (SourceId::macro (0));
+
+    MockEditor root;
+    root.setBounds (0, 0, 1000, 400);
+    st::NumberBox mix (*proc.apvts.getParameter ("mix"), &proc.undo, "Mix"), plain (*proc.apvts.getParameter ("tone"), &proc.undo, "Tone");
+    st::Knob level (*proc.apvts.getParameter ("level"), &proc.undo, "Level");
+    st::ModulationStrip strip (m);
+    mix.setFlatStyle (true);
+    root.addAndMakeVisible (strip);
+    strip.setBounds (0, 190, 1000, st::ModulationStrip::preferredHeight);
+    root.addAndMakeVisible (mix);
+    root.addAndMakeVisible (plain);
+    root.addAndMakeVisible (level);
+    mix.setBounds (800, 360, 90, 40);
+    plain.setBounds (700, 360, 90, 24);
+    level.setBounds (400, 40, 80, 92);
+
+    auto binder = std::make_unique<st::ModulationBinder> (m, root);
+    binder->attachStrip (&strip);
+    st::ModulationTrails trails (m, strip, root);
+    const juce::DragAndDropTarget::SourceDetails drag (st::Knob::makeModulationDragDescription (mac1, strip.getSourceColour (mac1)), &strip, {});
+    check (mix.isInterestedInDragSource (drag) && ! plain.isInterestedInDragSource (drag), "only a target's number box takes a source");
+    check (! mix.isInterestedInDragSource ({ "something", &strip, {} }), "and nothing else");
+
+    auto picture = [&root] (juce::Rectangle<int> area) { return root.createComponentSnapshot (area, true, 1.0f); };
+    auto differs = [] (const juce::Image& a, const juce::Image& b)
+    {
+        for (int y = 0; y < a.getHeight(); ++y)
+            for (int x = 0; x < a.getWidth(); ++x)
+                if (a.getPixelAt (x, y) != b.getPixelAt (x, y)) return true;
+        return false;
+    };
+    const auto resting = picture (mix.getBounds()), plainResting = picture (plain.getBounds());
+    strip.onSourceDrag (mac1);
+    check (differs (resting, picture (mix.getBounds())) && ! differs (plainResting, picture (plain.getBounds())), "a dragged source shows where it can go");
+    mix.itemDragEnter (drag);
+    mix.itemDragExit (drag);
+    strip.onSourceDrag (-1);
+    check (! differs (resting, picture (mix.getBounds())), "the hint is gone after the drag");
+
+    mix.itemDragEnter (drag);
+    mix.itemDropped (drag);
+    m.dispatchPendingMessages();
+    check (m.getRouting (SourceId::macro (0), "mix").has_value(), "a drop makes the routing");
+    check (strip.getSelectedSource() == mac1, "and selects the source");
+
+    // the bar: from the value to where the macro takes it
+    auto live = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (150); };
+    auto depth = [&m] { const auto r = m.getRouting (SourceId::macro (0), "mix"); return r.has_value() ? r->depth : 0.0f; };
+    m.setRoutingDepth (SourceId::macro (0), "mix", 0.25f);
+    live();
+    const float width = 90.0f - 12.0f;
+    auto bar = mix.getModulationBar();
+    check (std::abs (bar.getX() - (6.0f + 0.5f * width)) < 0.6f && std::abs (bar.getWidth() - 0.25f * width) < 0.6f, "the bar shows the range");
+    check (mix.getLocalBounds().toFloat().contains (bar) && plain.getModulationBar().isEmpty(), "inside the box, and only there");
+
+    const auto end = bar.getCentre().withX (bar.getRight());
+    auto dragBy = [&] (juce::Point<float> from, float x, int mods)
+    {
+        mix.mouseDown (mouseEvent (mix, from));
+        mix.mouseDrag (mouseEvent (mix, from.translated (x, 0.0f), 1, mods));
+        mix.mouseUp (mouseEvent (mix, from.translated (x, 0.0f), 1, mods));
+    };
+    dragBy (end, 0.1f * width, 0);
+    check (std::abs (depth() - 0.35f) < 0.002f, fmt ("dragging the bar's end sets the depth: %.3f", (double) depth()));
+    live();
+    dragBy (mix.getModulationBar().getCentre().withX (mix.getModulationBar().getRight()), -0.1f * width, juce::ModifierKeys::shiftModifier);
+    check (std::abs (depth() - 0.33f) < 0.002f, fmt ("Shift is fine: %.3f", (double) depth()));
+    check (std::abs (proc.apvts.getParameter ("mix")->getValue() - 0.5f) < 1.0e-4f, "the value itself stays");
+    mix.mouseDown (mouseEvent (mix, { 45.0f, 18.0f }));
+    mix.mouseDrag (mouseEvent (mix, { 45.0f, -12.0f }));
+    mix.mouseUp (mouseEvent (mix, { 45.0f, -12.0f }));
+    check (proc.apvts.getParameter ("mix")->getValue() > 0.55f && std::abs (depth() - 0.33f) < 0.002f, "beside the bar the value is dragged");
+
+    // the trail goes down to it from the source's lower end; the one to the knob above goes up
+    m.addRouting (SourceId::macro (0), "level", 0.3f);
+    m.dispatchPendingMessages();
+    auto overlay = [&]
+    {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (900);
+        juce::Image img (juce::Image::ARGB, root.getWidth(), root.getHeight(), true, juce::SoftwareImageType());
+        juce::Graphics g (img);
+        trails.paint (g);
+        return img;
+    };
+    auto strongest = [] (const juce::Image& img, juce::Rectangle<int> area)
+    {
+        int a = 0;
+        for (int y = area.getY(); y < area.getBottom(); ++y)
+            for (int x = area.getX(); x < area.getRight(); ++x) a = juce::jmax (a, (int) img.getPixelAt (x, y).getAlpha());
+        return a;
+    };
+    const auto lower = (*strip.getLowerEnd (mac1) + strip.getPosition().toFloat()).toInt();
+    const auto both = overlay();
+    const juce::Rectangle<int> between (lower.x, lower.y + 2, mix.getBounds().getCentreX() - lower.x, mix.getY() + 8 - lower.y - 2);
+    check (strongest (both, between) > 20 && strongest (both, { 420, 140, 200, 40 }) > 20, "trails to the box below and the knob above");
+    check (strongest (both, root.getLocalBounds().withTop (mix.getY() + 24)) < 60, "a trail ends at the top of the number");
+    m.removeRouting (SourceId::macro (0), "level");
+    m.dispatchPendingMessages();
+    check (strongest (overlay(), { 0, 0, 1000, 290 }) < 20, "the trail to the box stays below the tiles");
+
+    if (auto dir = juce::SystemStats::getEnvironmentVariable ("ST_MOD_SNAPSHOT_DIR", {}); dir.isNotEmpty())
+    {
+        juce::FileOutputStream os (juce::File (dir + "/number_box.png"));
+        os.setPosition (0);
+        juce::PNGImageFormat().writeImageToStream (root.createComponentSnapshot (root.getLocalBounds(), true, 2.0f), os);
+    }
+
+    m.removeRouting (SourceId::macro (0), "mix");
+    m.dispatchPendingMessages();
+    live();
+    check (mix.getModulationBar().isEmpty(), "without a routing there is no bar");
+    binder.reset();
+    check (! mix.isInterestedInDragSource (drag), "without the binder it is a plain number box again");
+
+    // ---- a listening switch: a click switches, a long press lasts until released
+    auto& p = *proc.apvts.getParameter ("tone");
+    p.setValueNotifyingHost (0.0f);
+    st::ToggleChip chip (p, &proc.undo, "Delta");
+    chip.setPressAndHold (true);
+    chip.setBounds (0, 0, 60, 24);
+    auto press = [&] (bool held, juce::Point<float> up)
+    {
+        chip.mouseDown (mouseEvent (chip, { 30.0f, 12.0f }));
+        const bool on = p.getValue() > 0.5f;
+        if (held) juce::Thread::sleep (400);
+        chip.mouseUp (mouseEvent (chip, up));
+        return on;
+    };
+    check (press (false, { 30.0f, 12.0f }) && p.getValue() > 0.5f, "a click switches on, at the press");
+    check (press (false, { 30.0f, 12.0f }) && p.getValue() < 0.5f, "the next one off");
+    check (press (true, { 30.0f, 12.0f }) && p.getValue() < 0.5f, "pressed and held it is on until released");
+    check (press (false, { 30.0f, 90.0f }) && p.getValue() < 0.5f, "released elsewhere nothing has changed");
+}
+
 //==============================================================================
 void testUpdateCheck()
 {
@@ -880,6 +1026,7 @@ int main()
         testUi();
         testGestures();
         testStrip();
+        testNumberBoxModulation();
         testUpdateCheck();
     }
 

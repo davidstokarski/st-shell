@@ -122,8 +122,25 @@ void ToggleChip::paint (juce::Graphics& g)
     }
 }
 
+void ToggleChip::mouseDown (const juce::MouseEvent& e)
+{
+    if (! pressAndHold || e.mods.isPopupMenu()) return;
+    wasOn = isOn();
+    pressedAt = juce::Time::getMillisecondCounterHiRes();
+    beginEdit();                                      // one gesture, and one undo step, from press to release
+    setNormalisedDuringEdit (inverted ? 0.0f : 1.0f);
+}
+
 void ToggleChip::mouseUp (const juce::MouseEvent& e)
 {
+    if (gestureActive)
+    {
+        const bool held = juce::Time::getMillisecondCounterHiRes() - pressedAt > 350.0;
+        const bool stays = ! held && (getLocalBounds().contains (e.getPosition()) ? ! wasOn : wasOn);
+        setNormalisedDuringEdit (stays != inverted ? 1.0f : 0.0f);
+        endEdit();
+        return;
+    }
     if (e.mods.isPopupMenu()) { showContextMenu ({}); return; }
     if (getLocalBounds().contains (e.getPosition()))
         setNormalisedAsGesture (normValue >= 0.5f ? 0.0f : 1.0f);
@@ -375,6 +392,7 @@ void NumberBox::paint (juce::Graphics& g)
     const auto& t = Theme::get();
     auto r = getLocalBounds().toFloat().reduced (0.5f);
     const bool over = isMouseOver() || dragging;
+    paintModulation (g);
 
     if (flat)
     {
@@ -409,12 +427,23 @@ void NumberBox::paint (juce::Graphics& g)
 void NumberBox::mouseDown (const juce::MouseEvent& e)
 {
     if (e.getNumberOfClicks() < 3) ValueEntry::closeAny();     // what was typed comes before this gesture
-    if (e.mods.isPopupMenu()) { showContextMenu ({}); return; }
+    if (e.mods.isPopupMenu()) { showContextMenu (modulation.addMenuItems); return; }
     if (e.mods.isAltDown()) { resetToDefault(); return; }
     if (e.mods.isCommandDown())
     {
         if (Knob::doubleClickEntersValue()) resetToDefault();
         else showTextEntry();
+        return;
+    }
+    if (overModulationBar (e.position))
+    {
+        // away from the value = more: a range to both sides is taken by either end
+        const auto track = getModulationTrack();
+        const bool left = e.position.x < track.getX() + normValue * track.getWidth();
+        depthSign = mod.lo < normValue - 0.01f && mod.hi > normValue + 0.01f && left ? -1.0f : 1.0f;
+        if (modulation.depthBegin) modulation.depthBegin();
+        depthDrag.begin (*this, e, normValue, track.getWidth(), ValueDrag::Axis::horizontal, false);   // the bar's end follows the pointer
+        repaint();
         return;
     }
     dragging = true;
@@ -425,6 +454,13 @@ void NumberBox::mouseDown (const juce::MouseEvent& e)
 
 void NumberBox::mouseDrag (const juce::MouseEvent& e)
 {
+    if (depthDrag.isActive())
+    {
+        depthDrag.move (e);
+        if (modulation.depthDrag) modulation.depthDrag (depthSign * depthDrag.getLastStep());
+        updateModulation();
+        return;
+    }
     if (! dragging) return;
     const float dy = lastY - e.position.y;
     lastY = e.position.y;
@@ -436,6 +472,7 @@ void NumberBox::mouseDrag (const juce::MouseEvent& e)
 
 void NumberBox::mouseUp (const juce::MouseEvent& e)
 {
+    if (depthDrag.isActive()) { depthDrag.end (e); mouseMove (e); repaint(); return; }
     if (! dragging) return;
     dragging = false;
     endEdit();
@@ -445,7 +482,7 @@ void NumberBox::mouseUp (const juce::MouseEvent& e)
 
 void NumberBox::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (e.mods.isAnyModifierKeyDown() || e.mods.isPopupMenu()) return;
+    if (e.mods.isAnyModifierKeyDown() || e.mods.isPopupMenu() || overModulationBar (e.position)) return;
     if (Knob::doubleClickEntersValue()) showTextEntry();
     else resetToDefault();
 }
@@ -461,6 +498,111 @@ void NumberBox::showTextEntry()
         area = area.withLeft (juce::jlimit (0, juce::jmax (0, getWidth() - 48), left));
     }
     openValueEntry (area.withSizeKeepingCentre (juce::jmin (area.getWidth(), 76), juce::jmin (area.getHeight(), 20)));
+}
+
+//==============================================================================
+// The modulation of a number box
+juce::Rectangle<float> NumberBox::getModulationTrack() const
+{
+    return getTextArea().reduced (6.0f, 0.0f).removeFromBottom (2.2f).translated (0.0f, (float) getHeight() > 28.0f ? 1.0f : -1.2f);
+}
+
+juce::Rectangle<float> NumberBox::getModulationBar() const
+{
+    if (! mod.active) return {};
+    const auto track = getModulationTrack();
+    return track.withX (track.getX() + mod.lo * track.getWidth()).withWidth (juce::jmax (track.getHeight(), (mod.hi - mod.lo) * track.getWidth()));
+}
+
+bool NumberBox::overModulationBar (juce::Point<float> p) const
+{
+    return mod.active && modulation.depthDrag != nullptr && getModulationBar().expanded (4.0f).contains (p);
+}
+
+void NumberBox::setModulationZoneBinding (int, Binding b)
+{
+    modulation = std::move (b);
+    if (! modulation.display) { modClock.reset(); mod = {}; repaint(); }
+    else if (modClock == nullptr) modClock = std::make_unique<FrameClock> (*this, [this] (double) { updateModulation(); }, 30.0);
+}
+
+void NumberBox::setModulationZoneHint (int, bool show, juce::Colour c)
+{
+    if (show == dropHint && (! show || c == dropColour)) return;
+    dropHint = show;
+    if (show) dropColour = c;
+    repaint();
+}
+
+void NumberBox::updateModulation()
+{
+    if (! modulation.display) return;
+    const auto m = modulation.display (normValue);
+    if (m.active == mod.active && m.colour == mod.colour && std::abs (m.current - mod.current) < 0.002f
+        && std::abs (m.lo - mod.lo) < 0.001f && std::abs (m.hi - mod.hi) < 0.001f) return;
+    mod = m;
+    repaint (getModulationTrack().expanded (6.0f, 3.0f).getSmallestIntegerContainer());
+}
+
+void NumberBox::paintModulation (juce::Graphics& g)
+{
+    const auto& t = Theme::get();
+    if (dropHint || dropHover)
+    {
+        g.setColour ((dropColour.isTransparent() ? t.modulation : dropColour).withAlpha (dropHover ? 0.34f : 0.15f));
+        g.fillRoundedRectangle (getTextArea().reduced (0.5f), t.radiusSmall + 1.0f);
+    }
+    if (! mod.active) return;
+
+    const auto track = getModulationTrack(), bar = getModulationBar();
+    const auto colour = mod.colour.isTransparent() ? t.modulation : mod.colour;
+    const bool on = barHover || depthDrag.isActive();
+    g.setColour (juce::Colours::white.withAlpha (0.09f));
+    g.fillRoundedRectangle (track, track.getHeight() * 0.5f);
+    if (on)
+    {
+        g.setColour (colour.withAlpha (0.28f));
+        g.fillRoundedRectangle (bar.expanded (1.3f), 2.4f);
+    }
+    g.setColour (colour.withAlpha (on ? 1.0f : 0.8f));
+    g.fillRoundedRectangle (bar, bar.getHeight() * 0.5f);
+    g.setColour (t.silkMark);
+    g.fillEllipse (juce::Rectangle<float> (4.4f, 4.4f).withCentre ({ track.getX() + juce::jlimit (0.0f, 1.0f, mod.current) * track.getWidth(), track.getCentreY() }));
+}
+
+void NumberBox::mouseMove (const juce::MouseEvent& e)
+{
+    const bool over = overModulationBar (e.position);
+    if (over == barHover) return;
+    barHover = over;
+    setMouseCursor (over ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::UpDownResizeCursor);
+    repaint();
+}
+
+bool NumberBox::isInterestedInDragSource (const SourceDetails& d)
+{
+    int i = 0;
+    juce::Colour c;
+    return modulation.dropped != nullptr && isEnabled() && Knob::parseModulationDrag (d.description, i, c);
+}
+
+void NumberBox::itemDragEnter (const SourceDetails& d)
+{
+    int i = 0;
+    juce::Colour c;
+    if (Knob::parseModulationDrag (d.description, i, c)) dropColour = c;
+    dropHover = true;
+    repaint();
+}
+
+void NumberBox::itemDropped (const SourceDetails& d)
+{
+    dropHover = false;
+    repaint();
+    int i = 0;
+    juce::Colour c;
+    if (Knob::parseModulationDrag (d.description, i, c))
+        if (auto fn = modulation.dropped) fn (i);
 }
 
 //==============================================================================
