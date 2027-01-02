@@ -17,6 +17,8 @@ namespace feel
     constexpr float wheelFine = 0.25f;          // Shift, on the wheel
     constexpr float sideways = 0.35f;           // how much a sideways move counts while dragging up and down
     constexpr float entryPixels = 24.0f;        // per entry, where a control only has a few: half the travel at least, all of it at most
+    constexpr float leastEntryPixels = 6.0f;    // ...and never less than this where there are many (the 128 notes)...
+    constexpr float longestList = 768.0f;       // ...up to this much travel
 
     /** By its label, or by its text where the label is empty. */
     bool isDecibels (const juce::RangedAudioParameter&);

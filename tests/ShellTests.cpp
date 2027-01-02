@@ -2601,6 +2601,16 @@ void testFeel()
                    && ! st::feel::isDecibels (level) && near (st::feel::pixelsFor (level), 480.0f), "decibels are known by their text, too");
     }
     {
+        // many whole entries, such as notes, never go faster than 6 px each; a pan that is only rounded to whole numbers is no list
+        const juce::ParameterID id { "x", 1 };
+        const juce::NormalisableRange<float> wide (0.0f, 200.0f, 1.0f);
+        struct Whole : juce::AudioParameterFloat { using AudioParameterFloat::AudioParameterFloat; bool isDiscrete() const override { return true; } int getNumSteps() const override { return 101; } };
+        auto whole = [&] (int top) { return st::feel::pixelsFor (juce::AudioParameterInt (id, "X", 0, top, 0)); };
+        check (near (whole (127), 762.0f) && near (whole (300), 768.0f) && near (whole (70), 480.0f) && near (whole (24), 480.0f) && near (whole (4), 240.0f)
+                   && near (st::feel::pixelsFor (Whole (id, "X", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f)), 600.0f)
+                   && near (st::feel::pixelsFor (juce::AudioParameterFloat (id, "X", wide, 0.0f)), 480.0f), "whole entries: 6 px each at least, up to 768 px");
+    }
+    {
         // a bar that lies on its side: to the right or up is more, both count the same
         auto goes = [&] (juce::Point<float> by)
         {
